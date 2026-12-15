@@ -5,7 +5,7 @@ import {
   CarFront, Compass, Map, MapPin, Play, Pause, RotateCcw, Route,
   Layers3, LocateFixed, ChevronRight, Bike, BusFront, Footprints,
   Navigation2, Search, SlidersHorizontal, Sparkles, ArrowUpRight,
-  Clock3, MoreHorizontal, Volume2
+  Clock3, MoreHorizontal
 } from "lucide-react";
 
 const steps = [
