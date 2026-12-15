@@ -1,11 +1,10 @@
-node_modules
-.next
-out
-build
-dist
+node_modules/
+.next/
+out/
 .env
 .env.local
 .env.*.local
-coverage
+public/cesium/
+*.tsbuildinfo
+coverage/
 .DS_Store
-*.log
