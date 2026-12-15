@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import type { NormalizedRoute } from "@/lib/geospatial/types";
 import type { RouteSample } from "@/lib/simulation/types";
-import type { CameraPreset, ImageryMode } from "@/lib/supabase/types";
+import type { CameraPreset, GeoPoint, ImageryMode } from "@/lib/supabase/types";
 
 interface CesiumViewportProps {
   route: NormalizedRoute | null;
@@ -22,9 +22,20 @@ interface CesiumViewportProps {
   isPlaying: boolean;
   seekVersion?: number;
   onActiveLayerChange?: (label: string) => void;
+  onMapClick?: (point: GeoPoint) => void;
 }
 
 type CesiumModule = typeof import("cesium");
+
+const CAMERA_RIG_PARAMS: Record<
+  Exclude<CameraPreset, "free">,
+  { pitchDeg: number; rangeMeters: number; heightOffsetMeters: number }
+> = {
+  cockpit: { pitchDeg: -8, rangeMeters: 24, heightOffsetMeters: 5 },
+  chase: { pitchDeg: -15, rangeMeters: 72, heightOffsetMeters: 8 },
+  follow: { pitchDeg: -24, rangeMeters: 148, heightOffsetMeters: 8 },
+  aerial: { pitchDeg: -62, rangeMeters: 760, heightOffsetMeters: 10 },
+};
 
 function shortestAngleDeltaDeg(fromDeg: number, toDeg: number): number {
   return ((((toDeg - fromDeg) % 360) + 540) % 360) - 180;
@@ -42,6 +53,7 @@ export function CesiumViewport({
   isPlaying,
   seekVersion = 0,
   onActiveLayerChange,
+  onMapClick,
 }: CesiumViewportProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -53,11 +65,15 @@ export function CesiumViewport({
   const vehicleEntityRef = useRef<import("cesium").Entity | null>(null);
   const googleTilesetRef = useRef<import("cesium").Cesium3DTileset | null>(null);
 
-  // Keep latest callback ref so Viewer never re-initializes on parent re-renders
+  // Keep latest callback refs so Viewer never re-initializes on parent re-renders
   const onActiveLayerChangeRef = useRef(onActiveLayerChange);
   onActiveLayerChangeRef.current = onActiveLayerChange;
+  const onMapClickRef = useRef(onMapClick);
+  onMapClickRef.current = onMapClick;
 
   const smoothedHeadingRef = useRef<number | null>(null);
+  const smoothedPitchRef = useRef<number | null>(null);
+  const smoothedRangeRef = useRef<number | null>(null);
   const lastAppliedSeekRef = useRef<number>(seekVersion);
 
   const [ready, setReady] = useState(false);
@@ -88,6 +104,7 @@ export function CesiumViewport({
   // Initialize Cesium Viewer strictly once
   useEffect(() => {
     let cancelled = false;
+    let clickHandler: import("cesium").ScreenSpaceEventHandler | null = null;
 
     async function initViewer() {
       const container = containerRef.current;
@@ -124,8 +141,28 @@ export function CesiumViewport({
         });
 
         viewer.scene.globe.enableLighting = false;
+        // Mitigate terrain clipping during low-angle cockpit / chase views
+        viewer.scene.screenSpaceCameraController.enableCollisionDetection = true;
+        viewer.scene.screenSpaceCameraController.minimumZoomDistance = 12;
         if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = true;
         viewer.scene.backgroundColor = Cesium.Color.fromCssColorString("#060a11");
+
+        // Click-to-inspect geographic point (powers live reverse geocoding)
+        clickHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+        clickHandler.setInputAction((movement: { position: import("cesium").Cartesian2 }) => {
+          if (!onMapClickRef.current) return;
+          const cartesian = viewer.camera.pickEllipsoid(
+            movement.position,
+            viewer.scene.globe.ellipsoid
+          );
+          if (!cartesian) return;
+          const cartographic = Cesium.Cartographic.fromCartesian(cartesian);
+          const lat = Cesium.Math.toDegrees(cartographic.latitude);
+          const lng = Cesium.Math.toDegrees(cartographic.longitude);
+          if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            onMapClickRef.current({ lat, lng });
+          }
+        }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
         // Default camera over Indonesia archipelago (Jakarta / Java)
         viewer.camera.setView({
@@ -170,6 +207,9 @@ export function CesiumViewport({
 
     return () => {
       cancelled = true;
+      if (clickHandler && !clickHandler.isDestroyed()) {
+        clickHandler.destroy();
+      }
       if (viewerRef.current && !viewerRef.current.isDestroyed()) {
         viewerRef.current.destroy();
       }
@@ -228,6 +268,8 @@ export function CesiumViewport({
     if (!ready || !viewer || !Cesium) return;
 
     smoothedHeadingRef.current = null;
+    smoothedPitchRef.current = null;
+    smoothedRangeRef.current = null;
 
     if (routeEntityRef.current) {
       viewer.entities.remove(routeEntityRef.current);
@@ -291,16 +333,20 @@ export function CesiumViewport({
     fitRoute();
   }, [ready, route, fitRoute]);
 
-  // Update moving route marker & camera rig smoothly on playback or explicit seek
+  // Update moving vehicle marker & 5-mode camera rig smoothly
   useEffect(() => {
     const viewer = viewerRef.current;
     const Cesium = cesiumRef.current;
     if (!ready || !viewer || !Cesium || !sample) return;
 
+    const rig =
+      cameraPreset === "free" ? CAMERA_RIG_PARAMS.follow : CAMERA_RIG_PARAMS[cameraPreset];
+    const targetHeight = Math.max(4.5, rig.heightOffsetMeters);
+
     const targetPos = Cesium.Cartesian3.fromDegrees(
       sample.position.lng,
       sample.position.lat,
-      8
+      targetHeight
     );
 
     if (!vehicleEntityRef.current) {
@@ -323,9 +369,8 @@ export function CesiumViewport({
       lastAppliedSeekRef.current = seekVersion;
     }
 
-    // Only drive the camera when playing or after an explicit user seek/preset change.
-    // While paused, respect manual pan, orbit, and zoom.
-    if (!isPlaying && !didSeek) {
+    // In Free Orbit mode (or while paused without explicit seek), never fight manual camera control
+    if (cameraPreset === "free" || (!isPlaying && !didSeek)) {
       return;
     }
 
@@ -339,22 +384,25 @@ export function CesiumViewport({
     }
     smoothedHeadingRef.current = effectiveHeading;
 
-    const headingRad = Cesium.Math.toRadians(effectiveHeading);
-    let pitchDeg = -22;
-    let rangeMeters = 140;
-
-    if (cameraPreset === "chase") {
-      pitchDeg = -14;
-      rangeMeters = 68;
-    } else if (cameraPreset === "aerial") {
-      pitchDeg = -60;
-      rangeMeters = 720;
+    // Smoothly interpolate pitch and range between camera modes during playback
+    let effectivePitch: number;
+    let effectiveRange: number;
+    if (smoothedPitchRef.current === null || smoothedRangeRef.current === null || !isPlaying) {
+      effectivePitch = rig.pitchDeg;
+      effectiveRange = rig.rangeMeters;
+    } else {
+      effectivePitch = smoothedPitchRef.current + (rig.pitchDeg - smoothedPitchRef.current) * 0.16;
+      effectiveRange =
+        smoothedRangeRef.current + (rig.rangeMeters - smoothedRangeRef.current) * 0.16;
     }
+    smoothedPitchRef.current = effectivePitch;
+    smoothedRangeRef.current = effectiveRange;
 
+    const headingRad = Cesium.Math.toRadians(effectiveHeading);
     const transform = Cesium.Transforms.eastNorthUpToFixedFrame(targetPos);
     viewer.camera.lookAtTransform(
       transform,
-      new Cesium.HeadingPitchRange(headingRad, Cesium.Math.toRadians(pitchDeg), rangeMeters)
+      new Cesium.HeadingPitchRange(headingRad, Cesium.Math.toRadians(effectivePitch), effectiveRange)
     );
     viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
   }, [ready, sample, cameraPreset, isPlaying, seekVersion]);
@@ -428,8 +476,8 @@ export function CesiumViewport({
             {webglError}
           </p>
           <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)" }}>
-            Route calculation, distance sampling, and turn-by-turn navigation remain active in the
-            sidebar.
+            Route calculation, kinematic simulation, and turn-by-turn navigation remain active in
+            the sidebar.
           </p>
         </div>
       ) : (

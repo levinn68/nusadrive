@@ -9,6 +9,7 @@ import type {
   CameraPreset,
   PlaybackRate,
   PreferredImagery,
+  SimulationMode,
   TransportMode,
   UnitSystem,
 } from "@/lib/supabase/types";
@@ -21,6 +22,7 @@ export default function SettingsPage() {
   const [preferredTransport, setPreferredTransport] = useState<TransportMode>("car");
   const [preferredCamera, setPreferredCamera] = useState<CameraPreset>("follow");
   const [preferredImagery, setPreferredImagery] = useState<PreferredImagery>("auto");
+  const [simulationMode, setSimulationMode] = useState<SimulationMode>("kinematic");
   const [playbackRate, setPlaybackRate] = useState<PlaybackRate>(1);
   const [units, setUnits] = useState<UnitSystem>("metric");
 
@@ -44,6 +46,7 @@ export default function SettingsPage() {
           setPreferredTransport(data.preferences.preferred_transport || "car");
           setPreferredCamera(data.preferences.preferred_camera || "follow");
           setPreferredImagery(data.preferences.preferred_imagery || "auto");
+          setSimulationMode(data.preferences.simulation_mode || "kinematic");
           setPlaybackRate(Number(data.preferences.playback_rate || 1) as PlaybackRate);
           setUnits(data.preferences.units || "metric");
         }
@@ -67,6 +70,7 @@ export default function SettingsPage() {
           preferredTransport,
           preferredCamera,
           preferredImagery,
+          simulationMode,
           playbackRate,
           units,
         }),
@@ -163,9 +167,26 @@ export default function SettingsPage() {
                   value={preferredCamera}
                   onChange={(e) => setPreferredCamera(e.target.value as CameraPreset)}
                 >
-                  <option value="follow">Follow</option>
-                  <option value="chase">Chase</option>
-                  <option value="aerial">Aerial</option>
+                  <option value="cockpit">Cockpit (Driver View)</option>
+                  <option value="chase">Chase (Trailing)</option>
+                  <option value="follow">Follow (Balanced)</option>
+                  <option value="aerial">Aerial (Top-Down)</option>
+                  <option value="free">Free Orbit</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="pref-sim-mode" className="nd-eyebrow" style={{ display: "block", marginBottom: 6 }}>
+                  Default Simulation Mode
+                </label>
+                <select
+                  id="pref-sim-mode"
+                  className="nd-select"
+                  value={simulationMode}
+                  onChange={(e) => setSimulationMode(e.target.value as SimulationMode)}
+                >
+                  <option value="kinematic">Kinematic Vehicle Simulation</option>
+                  <option value="linear">Linear Route Playback</option>
                 </select>
               </div>
 
@@ -201,21 +222,21 @@ export default function SettingsPage() {
                   <option value={4}>4x</option>
                 </select>
               </div>
-            </div>
 
-            <div>
-              <label htmlFor="pref-units" className="nd-eyebrow" style={{ display: "block", marginBottom: 6 }}>
-                Distance Units
-              </label>
-              <select
-                id="pref-units"
-                className="nd-select"
-                value={units}
-                onChange={(e) => setUnits(e.target.value as UnitSystem)}
-              >
-                <option value="metric">Metric (km / m)</option>
-                <option value="imperial">Imperial (mi / ft)</option>
-              </select>
+              <div>
+                <label htmlFor="pref-units" className="nd-eyebrow" style={{ display: "block", marginBottom: 6 }}>
+                  Distance & Speed Units
+                </label>
+                <select
+                  id="pref-units"
+                  className="nd-select"
+                  value={units}
+                  onChange={(e) => setUnits(e.target.value as UnitSystem)}
+                >
+                  <option value="metric">Metric (km / km/h)</option>
+                  <option value="imperial">Imperial (mi / mph)</option>
+                </select>
+              </div>
             </div>
 
             {error && (

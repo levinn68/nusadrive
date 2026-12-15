@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
+  Activity,
   AlertCircle,
   ArrowUpDown,
   Bike,
@@ -16,6 +17,7 @@ import {
   Cpu,
   Eye,
   Footprints,
+  Gauge,
   Info,
   Layers,
   Loader2,
@@ -28,6 +30,7 @@ import {
   RotateCcw,
   Route as RouteIcon,
   Sparkles,
+  X,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { CesiumViewport } from "@/components/CesiumViewport";
@@ -37,6 +40,7 @@ import {
   formatCoordinates,
   formatDistance,
   formatDuration,
+  formatSpeed,
   formatTimecode,
 } from "@/lib/format";
 import type {
@@ -46,12 +50,13 @@ import type {
   RouteCalculationResult,
 } from "@/lib/geospatial/types";
 import { PlaybackController } from "@/lib/simulation/playback-controller";
-import type { PlaybackSnapshot } from "@/lib/simulation/types";
+import type { DrivingPhase, PlaybackSnapshot } from "@/lib/simulation/types";
 import type {
   CameraPreset,
   GeoPoint,
   ImageryMode,
   PlaybackRate,
+  SimulationMode,
   TransportMode,
   UnitSystem,
 } from "@/lib/supabase/types";
@@ -64,13 +69,23 @@ const TRANSPORT_MODES: { value: TransportMode; label: string; icon: typeof Car }
   { value: "walking", label: "Walk", icon: Footprints },
 ];
 
-const CAMERA_PRESETS: { value: CameraPreset; label: string }[] = [
-  { value: "follow", label: "Follow" },
-  { value: "chase", label: "Chase" },
-  { value: "aerial", label: "Aerial" },
+const CAMERA_PRESETS: { value: CameraPreset; label: string; keyHint: string }[] = [
+  { value: "cockpit", label: "Cockpit", keyHint: "1" },
+  { value: "chase", label: "Chase", keyHint: "2" },
+  { value: "follow", label: "Follow", keyHint: "3" },
+  { value: "aerial", label: "Aerial", keyHint: "4" },
+  { value: "free", label: "Free", keyHint: "5" },
 ];
 
 const PLAYBACK_RATES: PlaybackRate[] = [0.5, 1, 2, 4];
+
+const PHASE_LABELS: Record<DrivingPhase, string> = {
+  accelerating: "Accelerating",
+  cruising: "Cruising",
+  cornering: "Cornering",
+  braking: "Braking",
+  stopped: "Stopped",
+};
 
 // Real geographic coordinates routed live through OSRM (never synthetic geometry)
 const STARTER_ROUTES: {
@@ -120,6 +135,13 @@ export function ExploreWorkspace() {
   const [coverageLoading, setCoverageLoading] = useState(false);
   const [activeSavedRouteId, setActiveSavedRouteId] = useState<string | null>(null);
 
+  // Reverse-geocoded clicked map location
+  const [inspectedPlace, setInspectedPlace] = useState<{
+    loading: boolean;
+    point: GeoPoint;
+    place: PlaceResult | null;
+  } | null>(null);
+
   const [snapshot, setSnapshot] = useState<PlaybackSnapshot>(() =>
     controllerRef.current.getSnapshot()
   );
@@ -155,6 +177,9 @@ export function ExploreWorkspace() {
         if (p.units) setUnits(p.units);
         if (p.preferred_camera) {
           setSnapshot(controllerRef.current.setCameraPreset(p.preferred_camera));
+        }
+        if (p.simulation_mode === "kinematic" || p.simulation_mode === "linear") {
+          setSnapshot(controllerRef.current.setSimulationMode(p.simulation_mode));
         }
         if (p.playback_rate && PLAYBACK_RATES.includes(Number(p.playback_rate) as PlaybackRate)) {
           setSnapshot(
@@ -276,6 +301,7 @@ export function ExploreWorkspace() {
             body: JSON.stringify({
               savedRouteId: activeSavedRouteId,
               cameraMode: snap.cameraPreset,
+              simulationMode: snap.simulationMode,
               imageryMode: snap.imageryMode,
             }),
           });
@@ -292,6 +318,7 @@ export function ExploreWorkspace() {
               progress: Number(snap.progress.toFixed(5)),
               elapsedSeconds: Math.round(snap.elapsedSeconds),
               cameraMode: snap.cameraPreset,
+              simulationMode: snap.simulationMode,
               imageryMode: snap.imageryMode,
             }),
           });
@@ -377,7 +404,29 @@ export function ExploreWorkspace() {
     setSeekVersion((v) => v + 1);
   }, []);
 
-  // Cockpit keyboard shortcuts (Space = play/pause, R = restart, 1/2/3 = camera presets)
+  const handleSimulationMode = useCallback((mode: SimulationMode) => {
+    setSnapshot(controllerRef.current.setSimulationMode(mode));
+  }, []);
+
+  // Click anywhere on the 3D globe to reverse-geocode that location
+  const handleMapClick = useCallback(async (point: GeoPoint) => {
+    setInspectedPlace({ loading: true, point, place: null });
+    try {
+      const res = await fetch(
+        `/api/places/reverse?lat=${encodeURIComponent(point.lat.toFixed(6))}&lng=${encodeURIComponent(point.lng.toFixed(6))}`
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { place: PlaceResult | null };
+        setInspectedPlace({ loading: false, point, place: data.place });
+      } else {
+        setInspectedPlace({ loading: false, point, place: null });
+      }
+    } catch {
+      setInspectedPlace({ loading: false, point, place: null });
+    }
+  }, []);
+
+  // Cockpit keyboard shortcuts (Space = play/pause, R = restart, 1-5 = camera presets, M = sim mode)
   useEffect(() => {
     if (!activeRoute) return;
 
@@ -399,18 +448,25 @@ export function ExploreWorkspace() {
       } else if (e.key === "r" || e.key === "R") {
         e.preventDefault();
         handleRestart();
+      } else if (e.key === "m" || e.key === "M") {
+        const current = controllerRef.current.getSnapshot().simulationMode;
+        handleSimulationMode(current === "kinematic" ? "linear" : "kinematic");
       } else if (e.key === "1") {
-        handleCameraPreset("follow");
+        handleCameraPreset("cockpit");
       } else if (e.key === "2") {
         handleCameraPreset("chase");
       } else if (e.key === "3") {
+        handleCameraPreset("follow");
+      } else if (e.key === "4") {
         handleCameraPreset("aerial");
+      } else if (e.key === "5") {
+        handleCameraPreset("free");
       }
     }
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeRoute, handlePlayPause, handleRestart, handleCameraPreset]);
+  }, [activeRoute, handlePlayPause, handleRestart, handleCameraPreset, handleSimulationMode]);
 
   const recordRecentSearch = useCallback(
     async (place: PlaceResult) => {
@@ -731,6 +787,38 @@ export function ExploreWorkspace() {
                 )}
               </div>
 
+              {routeResult?.intelligence && (
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: 6,
+                    marginBottom: 10,
+                    fontSize: 11,
+                  }}
+                >
+                  {routeResult.intelligence.continuity && (
+                    <span
+                      className={`nd-badge ${
+                        routeResult.intelligence.continuity.isContinuous
+                          ? "nd-badge-success"
+                          : "nd-badge-warning"
+                      }`}
+                    >
+                      {routeResult.intelligence.continuity.isContinuous
+                        ? "Continuous Geometry"
+                        : `${routeResult.intelligence.continuity.discontinuityIndices.length} Gap(s)`}
+                    </span>
+                  )}
+                  {typeof routeResult.intelligence.sharpTurnCount === "number" && (
+                    <span className="nd-badge">
+                      {routeResult.intelligence.sharpTurnCount} Sharp Turn
+                      {routeResult.intelligence.sharpTurnCount === 1 ? "" : "s"}
+                    </span>
+                  )}
+                </div>
+              )}
+
               {saveFeedback && (
                 <div className="nd-alert nd-alert-success" style={{ marginBottom: 10 }}>
                   <CheckCircle2 size={15} style={{ flexShrink: 0, marginTop: 2 }} />
@@ -947,7 +1035,7 @@ export function ExploreWorkspace() {
       <section className="nd-viewport-wrap" aria-label="3D Simulation Cockpit">
         {/* Top Floating Telemetry HUD (Liquid Glass Layer) */}
         <div className="nd-hud-top">
-          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
             <button
               type="button"
               className="nd-btn nd-btn-icon glass-surface"
@@ -972,7 +1060,7 @@ export function ExploreWorkspace() {
                 >
                   {activeManeuver?.instruction ||
                     activeRoute?.name ||
-                    "Search two real places to start a virtual drive"}
+                    "Search two real places or click the globe to inspect"}
                 </div>
                 <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
                   {snapshot.sample
@@ -984,19 +1072,46 @@ export function ExploreWorkspace() {
                 </div>
               </div>
             </div>
+
+            {activeRoute && (
+              <div
+                className="nd-hud-pill glass-surface"
+                aria-label="Live vehicle speed and driving phase"
+                style={{ gap: 10 }}
+              >
+                <Gauge size={16} color="var(--accent-bright)" aria-hidden="true" />
+                <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+                  <strong style={{ fontSize: 15, fontVariantNumeric: "tabular-nums" }}>
+                    {formatSpeed(snapshot.speedMps, units)}
+                  </strong>
+                  <span
+                    className={`nd-badge ${
+                      snapshot.drivingPhase === "cornering" || snapshot.drivingPhase === "braking"
+                        ? "nd-badge-warning"
+                        : snapshot.drivingPhase === "stopped"
+                          ? ""
+                          : "nd-badge-success"
+                    }`}
+                  >
+                    {PHASE_LABELS[snapshot.drivingPhase]}
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
 
           {activeRoute && (
-            <div className="nd-hud-pill glass-surface nd-camera-bar" style={{ gap: 6 }}>
+            <div className="nd-hud-pill glass-surface nd-camera-bar" style={{ gap: 5 }}>
               <Camera size={15} color="var(--accent-bright)" aria-hidden="true" />
               {CAMERA_PRESETS.map((preset) => (
                 <button
                   key={preset.value}
                   type="button"
                   onClick={() => handleCameraPreset(preset.value)}
+                  title={`${preset.label} camera (${preset.keyHint})`}
                   style={{
                     minHeight: 32,
-                    padding: "0 10px",
+                    padding: "0 9px",
                     borderRadius: 999,
                     border: "1px solid var(--border-subtle)",
                     background:
@@ -1015,6 +1130,79 @@ export function ExploreWorkspace() {
           )}
         </div>
 
+        {/* Click-to-Reverse-Geocode Floating Card */}
+        {inspectedPlace && (
+          <div
+            className="glass-surface"
+            style={{
+              position: "absolute",
+              left: 16,
+              bottom: activeRoute ? 148 : 42,
+              zIndex: 18,
+              padding: "10px 12px",
+              borderRadius: 14,
+              maxWidth: 320,
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              fontSize: 12,
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <strong style={{ fontSize: 12 }}>
+                {inspectedPlace.loading
+                  ? "Resolving place..."
+                  : inspectedPlace.place?.name || "Selected Coordinates"}
+              </strong>
+              <button
+                type="button"
+                className="nd-btn nd-btn-icon"
+                style={{ width: 26, height: 26, minHeight: 26 }}
+                onClick={() => setInspectedPlace(null)}
+                aria-label="Close inspected location"
+              >
+                <X size={13} />
+              </button>
+            </div>
+            <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+              {inspectedPlace.place?.formattedAddress ||
+                formatCoordinates(inspectedPlace.point.lat, inspectedPlace.point.lng)}
+            </div>
+            {!inspectedPlace.loading && (
+              <div style={{ display: "flex", gap: 6, marginTop: 2 }}>
+                <button
+                  type="button"
+                  className="nd-chip-btn"
+                  onClick={() => {
+                    const name =
+                      inspectedPlace.place?.name ||
+                      `${inspectedPlace.point.lat.toFixed(4)}, ${inspectedPlace.point.lng.toFixed(4)}`;
+                    setOriginText(name);
+                    setOriginPlace({ name, point: inspectedPlace.point });
+                    setInspectedPlace(null);
+                  }}
+                >
+                  Set Origin
+                </button>
+                <button
+                  type="button"
+                  className="nd-chip-btn"
+                  onClick={() => {
+                    const name =
+                      inspectedPlace.place?.name ||
+                      `${inspectedPlace.point.lat.toFixed(4)}, ${inspectedPlace.point.lng.toFixed(4)}`;
+                    setDestinationText(name);
+                    setDestinationPlace({ name, point: inspectedPlace.point });
+                    setInspectedPlace(null);
+                  }}
+                >
+                  Set Destination
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Real CesiumJS 3D Globe */}
         <CesiumViewport
           route={activeRoute}
@@ -1023,6 +1211,7 @@ export function ExploreWorkspace() {
           imageryMode={snapshot.imageryMode}
           isPlaying={snapshot.status === "playing"}
           seekVersion={seekVersion}
+          onMapClick={handleMapClick}
         />
 
         {/* Floating Playback Control Dock (Liquid Glass Layer) */}
@@ -1043,13 +1232,16 @@ export function ExploreWorkspace() {
                 <Eye size={14} color="var(--accent-bright)" />
                 <strong>{Math.round(snapshot.progress * 100)}%</strong> ·{" "}
                 {formatDistance(snapshot.distanceMeters, units)} /{" "}
-                {formatDistance(snapshot.totalDistanceMeters, units)}
+                {formatDistance(snapshot.totalDistanceMeters, units)} · Rem:{" "}
+                <strong style={{ color: "var(--text-primary)" }}>
+                  {formatDistance(snapshot.remainingDistanceMeters, units)}
+                </strong>
               </span>
               <span>
                 {formatTimecode(snapshot.elapsedSeconds)} /{" "}
-                {formatTimecode(snapshot.totalDurationSeconds)} · Status:{" "}
-                <strong style={{ textTransform: "capitalize", color: "var(--text-primary)" }}>
-                  {snapshot.status}
+                {formatTimecode(snapshot.totalDurationSeconds)} · ETA{" "}
+                <strong style={{ color: "var(--text-primary)" }}>
+                  {formatDuration(snapshot.remainingSeconds)}
                 </strong>
               </span>
             </div>
@@ -1077,7 +1269,7 @@ export function ExploreWorkspace() {
                 flexWrap: "wrap",
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                 <button
                   type="button"
                   className="nd-btn nd-btn-primary"
@@ -1102,11 +1294,51 @@ export function ExploreWorkspace() {
                 >
                   <RotateCcw size={16} />
                 </button>
+
+                {/* Explicit Kinematic vs. Linear Playback Mode Toggle */}
+                <div
+                  style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                  role="group"
+                  aria-label="Simulation physics mode"
+                >
+                  <Activity size={13} color="var(--accent-bright)" aria-hidden="true" />
+                  {(["kinematic", "linear"] as SimulationMode[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => handleSimulationMode(mode)}
+                      title={
+                        mode === "kinematic"
+                          ? "Curvature-aware acceleration, cornering slowdown & braking (M)"
+                          : "Constant-speed geographic route playback (M)"
+                      }
+                      style={{
+                        minHeight: 30,
+                        padding: "0 9px",
+                        borderRadius: 999,
+                        border: `1px solid ${
+                          snapshot.simulationMode === mode
+                            ? "var(--accent-bright)"
+                            : "var(--border-subtle)"
+                        }`,
+                        background:
+                          snapshot.simulationMode === mode
+                            ? "var(--accent-soft)"
+                            : "rgba(255,255,255,0.05)",
+                        fontSize: 11,
+                        fontWeight: 600,
+                        textTransform: "capitalize",
+                      }}
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <span style={{ fontSize: 11, color: "var(--text-muted)", marginRight: 2 }}>
-                  Speed
+                  Rate
                 </span>
                 {PLAYBACK_RATES.map((rate) => (
                   <button

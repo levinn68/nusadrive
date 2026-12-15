@@ -19,6 +19,18 @@ export function formatDistance(meters: number, units: UnitSystem = "metric"): st
   return `${km.toFixed(km >= 10 ? 1 : 2)} km`;
 }
 
+export function formatSpeed(speedMps: number, units: UnitSystem = "metric"): string {
+  if (!Number.isFinite(speedMps) || speedMps <= 0.05) {
+    return units === "imperial" ? "0 mph" : "0 km/h";
+  }
+  if (units === "imperial") {
+    const mph = Math.round(speedMps * 2.236936);
+    return `${mph} mph`;
+  }
+  const kmh = Math.round(speedMps * 3.6);
+  return `${kmh} km/h`;
+}
+
 export function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return "0 min";
   const totalSec = Math.round(seconds);
