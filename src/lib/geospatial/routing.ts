@@ -1,4 +1,5 @@
 import { getRoutingBaseUrl } from "@/lib/env";
+import { processRouteWithRust } from "@/lib/geospatial/rust-client";
 import type {
   NormalizedRoute,
   RouteCalculationResult,
@@ -213,80 +214,114 @@ export class OsrmRoutingProvider implements RoutingProvider {
     url.searchParams.set("steps", "true");
     url.searchParams.set("alternatives", alternatives ? "true" : "false");
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
+    let payload: OsrmResponse = {};
 
-    try {
-      const response = await fetch(url.toString(), {
-        method: "GET",
-        headers: {
-          Accept: "application/json",
-          "User-Agent": "NUSADRIVE/1.0 (https://github.com/levinn68/nusadrive)",
-        },
-        signal: controller.signal,
-        cache: "no-store",
-      });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
 
-      const payload = (await response.json().catch(() => ({}))) as OsrmResponse;
+      try {
+        const response = await fetch(url.toString(), {
+          method: "GET",
+          headers: {
+            Accept: "application/json",
+            "User-Agent": "NUSADRIVE/1.0 (https://github.com/levinn68/nusadrive)",
+          },
+          signal: controller.signal,
+          cache: "no-store",
+        });
 
-      if (!response.ok) {
-        if (payload.code === "NoRoute" || payload.code === "NoSegment") {
+        payload = (await response.json().catch(() => ({}))) as OsrmResponse;
+
+        if (!response.ok) {
+          if (payload.code === "NoRoute" || payload.code === "NoSegment") {
+            throw new RoutingError(
+              "No drivable road route was found between those two locations.",
+              404,
+              this.name
+            );
+          }
+          if (response.status >= 502 && response.status <= 504 && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 350));
+            continue;
+          }
           throw new RoutingError(
-            "No drivable road route was found between those two locations.",
-            404,
+            payload.message || `Routing provider returned HTTP ${response.status}.`,
+            response.status === 429 ? 429 : 502,
             this.name
           );
         }
-        throw new RoutingError(
-          payload.message || `Routing provider returned HTTP ${response.status}.`,
-          response.status === 429 ? 429 : 502,
-          this.name
-        );
+        break;
+      } catch (error) {
+        if (error instanceof RoutingError) throw error;
+        if (error instanceof Error && error.name === "AbortError") {
+          throw new RoutingError(
+            "Route calculation timed out while contacting provider.",
+            504,
+            this.name
+          );
+        }
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 350));
+          continue;
+        }
+        throw new RoutingError("Unable to reach the routing service.", 502, this.name);
+      } finally {
+        clearTimeout(timeout);
       }
-
-      if (payload.code !== "Ok" || !Array.isArray(payload.routes) || payload.routes.length === 0) {
-        throw new RoutingError(
-          payload.message || "No road route found between the selected points.",
-          404,
-          this.name
-        );
-      }
-
-      const normalized = payload.routes
-        .map((route, idx) =>
-          normalizeOsrmRoute(
-            route,
-            idx,
-            origin,
-            destination,
-            travelMode,
-            this.name,
-            this.attribution,
-            warnings
-          )
-        )
-        .filter((item): item is NormalizedRoute => item !== null);
-
-      if (normalized.length === 0) {
-        throw new RoutingError("Routing provider returned unusable route geometry.", 502, this.name);
-      }
-
-      return {
-        primary: normalized[0],
-        alternatives: normalized.slice(1),
-        provider: this.name,
-        attribution: this.attribution,
-        warnings,
-      };
-    } catch (error) {
-      if (error instanceof RoutingError) throw error;
-      if (error instanceof Error && error.name === "AbortError") {
-        throw new RoutingError("Route calculation timed out while contacting provider.", 504, this.name);
-      }
-      throw new RoutingError("Unable to reach the routing service.", 502, this.name);
-    } finally {
-      clearTimeout(timeout);
     }
+
+    if (payload.code !== "Ok" || !Array.isArray(payload.routes) || payload.routes.length === 0) {
+      throw new RoutingError(
+        payload.message || "No road route found between the selected points.",
+        404,
+        this.name
+      );
+    }
+
+    const normalized = payload.routes
+      .map((route, idx) =>
+        normalizeOsrmRoute(
+          route,
+          idx,
+          origin,
+          destination,
+          travelMode,
+          this.name,
+          this.attribution,
+          warnings
+        )
+      )
+      .filter((item): item is NormalizedRoute => item !== null);
+
+    if (normalized.length === 0) {
+      throw new RoutingError("Routing provider returned unusable route geometry.", 502, this.name);
+    }
+
+    // Offload primary route geometry validation & LOD simplification to Rust when configured
+    let processingEngine: "rust" | "typescript-fallback" = "typescript-fallback";
+    let processingTimeMs: number | undefined;
+    const primary = normalized[0];
+    const epsilon = primary.geometry.coordinates.length > 1500 ? 0.00003 : undefined;
+    const rustProcessed = await processRouteWithRust(primary.geometry.coordinates, epsilon);
+
+    if (rustProcessed) {
+      processingEngine = "rust";
+      processingTimeMs = rustProcessed.processingTimeMs;
+      if (rustProcessed.summary.simplifiedCoordinates.length >= 2) {
+        primary.geometry.coordinates = rustProcessed.summary.simplifiedCoordinates;
+      }
+    }
+
+    return {
+      primary,
+      alternatives: normalized.slice(1),
+      provider: this.name,
+      attribution: this.attribution,
+      warnings,
+      processingEngine,
+      processingTimeMs,
+    };
   }
 }
 

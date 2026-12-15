@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getAuthenticatedUser } from "@/lib/supabase/server";
 import { parsePostgisPoint, toPostgisPoint, type SavedRouteRow } from "@/lib/supabase/types";
+import { sanitizeSearchFilter } from "@/lib/supabase/sanitize";
 
 const createSavedRouteSchema = z.object({
   name: z.string().trim().min(1, "Route name is required.").max(120),
@@ -28,10 +29,10 @@ const createSavedRouteSchema = z.object({
 });
 
 function serializeSavedRoute(row: SavedRouteRow, currentUserId: string | null) {
+  const isOwner = currentUserId !== null && row.user_id === currentUserId;
   return {
     id: row.id,
-    userId: row.user_id,
-    isOwner: currentUserId !== null && row.user_id === currentUserId,
+    isOwner,
     name: row.name,
     originName: row.origin_name,
     origin: parsePostgisPoint(row.origin_location),
@@ -64,7 +65,7 @@ export async function GET(request: Request) {
 
   const { searchParams } = new URL(request.url);
   const scope = searchParams.get("scope") || "mine";
-  const search = (searchParams.get("q") || "").trim();
+  const safeSearch = sanitizeSearchFilter(searchParams.get("q") || "");
 
   let query = supabase
     .from("saved_routes")
@@ -81,10 +82,10 @@ export async function GET(request: Request) {
     query = query.eq("user_id", user.id);
   }
 
-  if (search) {
-    const safePattern = `%${search.replace(/[%_]/g, "")}%`;
+  if (safeSearch) {
+    const pattern = `%${safeSearch}%`;
     query = query.or(
-      `name.ilike.${safePattern},origin_name.ilike.${safePattern},destination_name.ilike.${safePattern}`
+      `name.ilike.${pattern},origin_name.ilike.${pattern},destination_name.ilike.${pattern}`
     );
   }
 

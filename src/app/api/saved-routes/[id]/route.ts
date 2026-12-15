@@ -17,7 +17,6 @@ const updateRouteSchema = z
 function serializeSavedRoute(row: SavedRouteRow, currentUserId: string | null) {
   return {
     id: row.id,
-    userId: row.user_id,
     isOwner: currentUserId !== null && row.user_id === currentUserId,
     name: row.name,
     originName: row.origin_name,

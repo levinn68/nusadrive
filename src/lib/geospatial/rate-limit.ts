@@ -1,7 +1,9 @@
 interface Bucket {
   timestamps: number[];
+  lastSeen: number;
 }
 
+const MAX_BUCKETS = 1000;
 const buckets = new Map<string, Bucket>();
 
 export interface RateLimitResult {
@@ -10,8 +12,23 @@ export interface RateLimitResult {
   retryAfterSeconds: number;
 }
 
+function pruneBuckets(now: number, maxAgeMs: number): void {
+  if (buckets.size <= MAX_BUCKETS) return;
+  for (const [key, bucket] of buckets.entries()) {
+    if (now - bucket.lastSeen > maxAgeMs) {
+      buckets.delete(key);
+    }
+  }
+  // If still over limit, drop oldest entries
+  while (buckets.size > MAX_BUCKETS) {
+    const firstKey = buckets.keys().next().value;
+    if (!firstKey) break;
+    buckets.delete(firstKey);
+  }
+}
+
 /**
- * Simple in-memory sliding-window rate limiter per client key.
+ * Bounded in-memory sliding-window rate limiter per client key.
  */
 export function checkRateLimit(
   key: string,
@@ -19,9 +36,12 @@ export function checkRateLimit(
   windowMs: number
 ): RateLimitResult {
   const now = Date.now();
+  pruneBuckets(now, windowMs);
+
   const cutoff = now - windowMs;
-  const bucket = buckets.get(key) ?? { timestamps: [] };
+  const bucket = buckets.get(key) ?? { timestamps: [], lastSeen: now };
   bucket.timestamps = bucket.timestamps.filter((ts) => ts > cutoff);
+  bucket.lastSeen = now;
 
   if (bucket.timestamps.length >= maxRequests) {
     const oldest = bucket.timestamps[0] ?? now;

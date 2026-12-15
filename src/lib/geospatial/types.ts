@@ -49,6 +49,8 @@ export interface RouteCalculationResult {
   provider: string;
   attribution: string;
   warnings: string[];
+  processingEngine?: "rust" | "typescript-fallback";
+  processingTimeMs?: number;
 }
 
 export interface ImageryLayerStatus {
