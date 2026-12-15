@@ -8,3 +8,4 @@ public/cesium/
 *.tsbuildinfo
 coverage/
 .DS_Store
+rust-engine/target/

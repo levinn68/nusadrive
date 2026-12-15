@@ -1,0 +1,21 @@
+[package]
+name = "nusadrive-engine-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+axum.workspace = true
+nusadrive-geospatial = { path = "../../crates/geospatial" }
+nusadrive-route-engine = { path = "../../crates/route-engine" }
+nusadrive-simulation-engine = { path = "../../crates/simulation-engine" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

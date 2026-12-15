@@ -1,0 +1,18 @@
+[package]
+name = "nusadrive-route-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nusadrive-geospatial = { path = "../geospatial" }
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+
+[[bench]]
+name = "route_bench"
+harness = false

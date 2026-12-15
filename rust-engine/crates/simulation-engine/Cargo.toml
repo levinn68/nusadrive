@@ -1,0 +1,10 @@
+[package]
+name = "nusadrive-simulation-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nusadrive-geospatial = { path = "../geospatial" }
+nusadrive-route-engine = { path = "../route-engine" }
+serde.workspace = true
