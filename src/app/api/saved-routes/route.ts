@@ -1,0 +1,161 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { getAuthenticatedUser } from "@/lib/supabase/server";
+import { parsePostgisPoint, toPostgisPoint, type SavedRouteRow } from "@/lib/supabase/types";
+
+const createSavedRouteSchema = z.object({
+  name: z.string().trim().min(1, "Route name is required.").max(120),
+  originName: z.string().trim().min(1).max(200),
+  origin: z.object({
+    lat: z.number().finite().min(-90).max(90),
+    lng: z.number().finite().min(-180).max(180),
+  }),
+  destinationName: z.string().trim().min(1).max(200),
+  destination: z.object({
+    lat: z.number().finite().min(-90).max(90),
+    lng: z.number().finite().min(-180).max(180),
+  }),
+  travelMode: z.enum(["car", "motorcycle", "bus", "walking", "cycling"]),
+  distanceMeters: z.number().finite().nonnegative(),
+  durationSeconds: z.number().finite().nonnegative(),
+  routeGeojson: z.object({
+    type: z.literal("LineString"),
+    coordinates: z.array(z.tuple([z.number().finite(), z.number().finite()])).min(2),
+  }),
+  provider: z.string().trim().min(1).max(120),
+  attribution: z.string().trim().min(1).max(300),
+  isPublic: z.boolean().optional().default(false),
+});
+
+function serializeSavedRoute(row: SavedRouteRow, currentUserId: string | null) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    isOwner: currentUserId !== null && row.user_id === currentUserId,
+    name: row.name,
+    originName: row.origin_name,
+    origin: parsePostgisPoint(row.origin_location),
+    destinationName: row.destination_name,
+    destination: parsePostgisPoint(row.destination_location),
+    travelMode: row.travel_mode,
+    distanceMeters: Number(row.distance_meters),
+    durationSeconds: Number(row.duration_seconds),
+    routeGeojson: row.route_geojson,
+    provider: row.provider,
+    attribution: row.attribution,
+    isPublic: row.is_public,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export async function GET(request: Request) {
+  const { supabase, user, configured } = await getAuthenticatedUser();
+  if (!configured || !supabase) {
+    return NextResponse.json(
+      {
+        routes: [],
+        configured: false,
+        error: "Supabase is not configured. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY.",
+      },
+      { status: 503 }
+    );
+  }
+
+  const { searchParams } = new URL(request.url);
+  const scope = searchParams.get("scope") || "mine";
+  const search = (searchParams.get("q") || "").trim();
+
+  let query = supabase
+    .from("saved_routes")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(50);
+
+  if (scope === "public") {
+    query = query.eq("is_public", true);
+  } else {
+    if (!user) {
+      return NextResponse.json({ error: "Authentication required to view personal routes." }, { status: 401 });
+    }
+    query = query.eq("user_id", user.id);
+  }
+
+  if (search) {
+    const safePattern = `%${search.replace(/[%_]/g, "")}%`;
+    query = query.or(
+      `name.ilike.${safePattern},origin_name.ilike.${safePattern},destination_name.ilike.${safePattern}`
+    );
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+
+  return NextResponse.json({
+    routes: ((data ?? []) as SavedRouteRow[]).map((row) => serializeSavedRoute(row, user?.id ?? null)),
+    configured: true,
+  });
+}
+
+export async function POST(request: Request) {
+  const { supabase, user, configured } = await getAuthenticatedUser();
+  if (!configured || !supabase) {
+    return NextResponse.json(
+      { error: "Supabase is not configured. Saving routes is currently unavailable." },
+      { status: 503 }
+    );
+  }
+  if (!user) {
+    return NextResponse.json({ error: "Sign in to save routes." }, { status: 401 });
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+  }
+
+  const parsed = createSavedRouteSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message || "Invalid saved route payload." },
+      { status: 400 }
+    );
+  }
+
+  const v = parsed.data;
+  const { data, error } = await supabase
+    .from("saved_routes")
+    .insert({
+      user_id: user.id,
+      name: v.name,
+      origin_name: v.originName,
+      origin_location: toPostgisPoint(v.origin),
+      destination_name: v.destinationName,
+      destination_location: toPostgisPoint(v.destination),
+      travel_mode: v.travelMode,
+      distance_meters: v.distanceMeters,
+      duration_seconds: v.durationSeconds,
+      route_geojson: v.routeGeojson,
+      provider: v.provider,
+      attribution: v.attribution,
+      is_public: v.isPublic,
+    })
+    .select("*")
+    .single();
+
+  if (error || !data) {
+    return NextResponse.json(
+      { error: error?.message || "Failed to save route." },
+      { status: 500 }
+    );
+  }
+
+  return NextResponse.json(
+    { route: serializeSavedRoute(data as SavedRouteRow, user.id) },
+    { status: 201 }
+  );
+}
