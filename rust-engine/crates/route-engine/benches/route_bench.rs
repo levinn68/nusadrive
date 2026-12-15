@@ -23,6 +23,14 @@ fn bench_route_processing(c: &mut Criterion) {
     c.bench_function("sample_5k_uniform_from_10k_route", |b| {
         b.iter(|| index_10k.sample_uniform(black_box(5_000)))
     });
+
+    c.bench_function("sample_adaptive_10k_route", |b| {
+        b.iter(|| index_10k.sample_adaptive(black_box(60.0), black_box(12.0)))
+    });
+
+    c.bench_function("detect_turns_10k_route", |b| {
+        b.iter(|| index_10k.detect_turns(black_box(30.0)))
+    });
 }
 
 criterion_group!(benches, bench_route_processing);

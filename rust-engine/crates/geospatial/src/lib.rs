@@ -31,6 +31,15 @@ pub struct BoundingBox {
     pub east: f64,
 }
 
+/// Continuity report for detecting abnormal coordinate jumps or gaps in road geometry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteContinuityReport {
+    pub is_continuous: bool,
+    pub max_segment_gap_meters: f64,
+    pub discontinuity_indices: Vec<usize>,
+}
+
 impl GeoPoint {
     pub fn new(lat: f64, lng: f64) -> Result<Self, GeospatialError> {
         if !is_valid_wgs84(lat, lng) {
@@ -71,6 +80,17 @@ pub fn normalize_lng(lng: f64) -> f64 {
     res
 }
 
+/// Computes shortest signed turn angle in degrees within (-180.0, 180.0].
+/// Positive values indicate a right/clockwise turn; negative values indicate a left/counter-clockwise turn.
+#[inline]
+pub fn signed_turn_angle_degrees(bearing_in: f64, bearing_out: f64) -> f64 {
+    let mut delta = (bearing_out - bearing_in).rem_euclid(360.0);
+    if delta > 180.0 {
+        delta -= 360.0;
+    }
+    delta
+}
+
 /// Computes great-circle Haversine distance in meters between two WGS84 points.
 #[inline]
 pub fn haversine_distance_meters(a: GeoPoint, b: GeoPoint) -> f64 {
@@ -98,6 +118,57 @@ pub fn forward_bearing_degrees(a: GeoPoint, b: GeoPoint) -> f64 {
         return 0.0;
     }
     y.atan2(x).to_degrees().rem_euclid(360.0)
+}
+
+/// Estimates discrete curvature (radians per meter, unsigned) at each vertex of a polyline.
+/// Endpoints have curvature 0.0.
+pub fn estimate_vertex_curvatures(points: &[GeoPoint]) -> Vec<f64> {
+    let n = points.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut curvatures = vec![0.0; n];
+    if n < 3 {
+        return curvatures;
+    }
+
+    for i in 1..(n - 1) {
+        let d_prev = haversine_distance_meters(points[i - 1], points[i]);
+        let d_next = haversine_distance_meters(points[i], points[i + 1]);
+        let arc_len = 0.5 * (d_prev + d_next);
+        if arc_len < 0.5 {
+            continue;
+        }
+        let b_in = forward_bearing_degrees(points[i - 1], points[i]);
+        let b_out = forward_bearing_degrees(points[i], points[i + 1]);
+        let turn_rad = signed_turn_angle_degrees(b_in, b_out).abs().to_radians();
+        curvatures[i] = turn_rad / arc_len.min(35.0);
+    }
+
+    curvatures
+}
+
+/// Evaluates polyline continuity by checking whether any consecutive segment exceeds `max_gap_meters`.
+pub fn evaluate_continuity(points: &[GeoPoint], max_gap_meters: f64) -> RouteContinuityReport {
+    let threshold = max_gap_meters.max(1.0);
+    let mut max_gap = 0.0_f64;
+    let mut discontinuity_indices = Vec::new();
+
+    for (idx, pair) in points.windows(2).enumerate() {
+        let d = haversine_distance_meters(pair[0], pair[1]);
+        if d > max_gap {
+            max_gap = d;
+        }
+        if d > threshold {
+            discontinuity_indices.push(idx);
+        }
+    }
+
+    RouteContinuityReport {
+        is_continuous: discontinuity_indices.is_empty(),
+        max_segment_gap_meters: (max_gap * 100.0).round() / 100.0,
+        discontinuity_indices,
+    }
 }
 
 /// Validates and filters GeoJSON `[lng, lat]` pairs into deduplicated `GeoPoint`s.
@@ -220,6 +291,45 @@ mod tests {
         assert_eq!(simplified.last(), pts.last());
     }
 
+    #[test]
+    fn curvature_and_continuity_detect_sharp_turn_and_gap() {
+        let corner = vec![
+            GeoPoint { lat: 0.0, lng: 0.0 },
+            GeoPoint {
+                lat: 0.001,
+                lng: 0.0,
+            },
+            GeoPoint {
+                lat: 0.001,
+                lng: 0.001,
+            },
+        ];
+        let curvatures = estimate_vertex_curvatures(&corner);
+        assert_eq!(curvatures.len(), 3);
+        assert!(
+            curvatures[1] > 0.01,
+            "expected sharp 90-deg corner curvature"
+        );
+
+        let gapped = vec![
+            GeoPoint {
+                lat: -6.175,
+                lng: 106.827,
+            },
+            GeoPoint {
+                lat: -6.176,
+                lng: 106.827,
+            },
+            GeoPoint {
+                lat: -6.300,
+                lng: 106.950,
+            },
+        ];
+        let report = evaluate_continuity(&gapped, 5_000.0);
+        assert!(!report.is_continuous);
+        assert_eq!(report.discontinuity_indices, vec![1]);
+    }
+
     proptest! {
         #[test]
         fn distance_is_symmetric_and_non_negative(
@@ -247,6 +357,12 @@ mod tests {
             let b = GeoPoint { lat: lat2, lng: lng2 };
             let bearing = forward_bearing_degrees(a, b);
             prop_assert!((0.0..360.0).contains(&bearing));
+        }
+
+        #[test]
+        fn turn_angle_is_always_bounded(b1 in 0.0f64..360.0, b2 in 0.0f64..360.0) {
+            let angle = signed_turn_angle_degrees(b1, b2);
+            prop_assert!((-180.0..=180.0).contains(&angle));
         }
     }
 }

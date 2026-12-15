@@ -10,10 +10,14 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use nusadrive_geospatial::RouteContinuityReport;
 use nusadrive_route_engine::{
-    process_route_geometry, ProcessedRouteSummary, RouteIndex, RouteSample,
+    process_route_geometry, DetectedTurn, ProcessedRouteSummary, RouteIndex, RouteSample,
 };
-use nusadrive_simulation_engine::{generate_camera_trajectory, CameraPose, CameraPreset};
+use nusadrive_simulation_engine::{
+    generate_camera_trajectory, simulate_kinematic_drive, CameraPose, CameraPreset,
+    KinematicConfig, KinematicProfileResult,
+};
 use serde::{Deserialize, Serialize};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
@@ -50,9 +54,31 @@ struct ProcessRouteResponse {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct AnalyzeRouteRequest {
+    coordinates: Vec<[f64; 2]>,
+    min_turn_angle_degrees: Option<f64>,
+    max_gap_meters: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AnalyzeRouteResponse {
+    total_distance_meters: f64,
+    vertex_count: usize,
+    continuity: RouteContinuityReport,
+    turns: Vec<DetectedTurn>,
+    processing_time_ms: f64,
+    engine: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SampleRouteRequest {
     coordinates: Vec<[f64; 2]>,
     sample_count: Option<usize>,
+    adaptive: Option<bool>,
+    max_step_meters: Option<f64>,
+    min_step_meters: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -77,6 +103,25 @@ struct TrajectoryRequest {
 #[serde(rename_all = "camelCase")]
 struct TrajectoryResponse {
     poses: Vec<CameraPose>,
+    processing_time_ms: f64,
+    engine: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KinematicsRequest {
+    coordinates: Vec<[f64; 2]>,
+    max_speed_mps: Option<f64>,
+    max_accel_mps2: Option<f64>,
+    max_decel_mps2: Option<f64>,
+    max_lateral_accel_mps2: Option<f64>,
+    profile_samples: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KinematicsResponse {
+    profile: KinematicProfileResult,
     processing_time_ms: f64,
     engine: &'static str,
 }
@@ -127,6 +172,26 @@ async fn require_bearer_auth(
     next.run(request).await
 }
 
+fn validate_vertex_bounds(coords: &[[f64; 2]]) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    if coords.len() < 2 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody {
+                error: "At least 2 coordinate pairs are required.".to_string(),
+            }),
+        ));
+    }
+    if coords.len() > 200_000 {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(ErrorBody {
+                error: "Route exceeds maximum supported vertex count (200,000).".to_string(),
+            }),
+        ));
+    }
+    Ok(())
+}
+
 async fn health_handler(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "ok",
@@ -139,22 +204,7 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> Json<HealthRespon
 async fn process_route_handler(
     Json(payload): Json<ProcessRouteRequest>,
 ) -> Result<Json<ProcessRouteResponse>, (StatusCode, Json<ErrorBody>)> {
-    if payload.coordinates.len() < 2 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(ErrorBody {
-                error: "At least 2 coordinate pairs are required.".to_string(),
-            }),
-        ));
-    }
-    if payload.coordinates.len() > 200_000 {
-        return Err((
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(ErrorBody {
-                error: "Route exceeds maximum supported vertex count (200,000).".to_string(),
-            }),
-        ));
-    }
+    validate_vertex_bounds(&payload.coordinates)?;
 
     let started = Instant::now();
     let summary = process_route_geometry(&payload.coordinates, payload.simplify_epsilon_degrees)
@@ -175,9 +225,38 @@ async fn process_route_handler(
     }))
 }
 
+async fn analyze_route_handler(
+    Json(payload): Json<AnalyzeRouteRequest>,
+) -> Result<Json<AnalyzeRouteResponse>, (StatusCode, Json<ErrorBody>)> {
+    validate_vertex_bounds(&payload.coordinates)?;
+
+    let started = Instant::now();
+    let index = RouteIndex::from_geojson_coords(&payload.coordinates).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody {
+                error: e.to_string(),
+            }),
+        )
+    })?;
+    let continuity = index.check_continuity(payload.max_gap_meters.unwrap_or(2_500.0));
+    let turns = index.detect_turns(payload.min_turn_angle_degrees.unwrap_or(30.0));
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    Ok(Json(AnalyzeRouteResponse {
+        total_distance_meters: index.total_distance_meters(),
+        vertex_count: index.vertex_count(),
+        continuity,
+        turns,
+        processing_time_ms: (elapsed_ms * 1000.0).round() / 1000.0,
+        engine: "rust",
+    }))
+}
+
 async fn sample_route_handler(
     Json(payload): Json<SampleRouteRequest>,
 ) -> Result<Json<SampleRouteResponse>, (StatusCode, Json<ErrorBody>)> {
+    validate_vertex_bounds(&payload.coordinates)?;
     let sample_count = payload.sample_count.unwrap_or(100).clamp(2, 20_000);
     let started = Instant::now();
     let index = RouteIndex::from_geojson_coords(&payload.coordinates).map_err(|e| {
@@ -188,7 +267,14 @@ async fn sample_route_handler(
             }),
         )
     })?;
-    let samples = index.sample_uniform(sample_count);
+    let samples = if payload.adaptive.unwrap_or(false) {
+        index.sample_adaptive(
+            payload.max_step_meters.unwrap_or(60.0),
+            payload.min_step_meters.unwrap_or(12.0),
+        )
+    } else {
+        index.sample_uniform(sample_count)
+    };
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
 
     Ok(Json(SampleRouteResponse {
@@ -202,6 +288,7 @@ async fn sample_route_handler(
 async fn trajectory_handler(
     Json(payload): Json<TrajectoryRequest>,
 ) -> Result<Json<TrajectoryResponse>, (StatusCode, Json<ErrorBody>)> {
+    validate_vertex_bounds(&payload.coordinates)?;
     let sample_count = payload.sample_count.unwrap_or(120).clamp(2, 20_000);
     let preset = payload.camera_preset.unwrap_or(CameraPreset::Follow);
     let alpha = payload.smoothing_alpha.unwrap_or(0.25);
@@ -225,11 +312,47 @@ async fn trajectory_handler(
     }))
 }
 
+async fn kinematics_handler(
+    Json(payload): Json<KinematicsRequest>,
+) -> Result<Json<KinematicsResponse>, (StatusCode, Json<ErrorBody>)> {
+    validate_vertex_bounds(&payload.coordinates)?;
+    let defaults = KinematicConfig::default();
+    let config = KinematicConfig {
+        max_speed_mps: payload.max_speed_mps.unwrap_or(defaults.max_speed_mps),
+        max_accel_mps2: payload.max_accel_mps2.unwrap_or(defaults.max_accel_mps2),
+        max_decel_mps2: payload.max_decel_mps2.unwrap_or(defaults.max_decel_mps2),
+        max_lateral_accel_mps2: payload
+            .max_lateral_accel_mps2
+            .unwrap_or(defaults.max_lateral_accel_mps2),
+        profile_samples: payload.profile_samples.unwrap_or(defaults.profile_samples),
+    };
+
+    let started = Instant::now();
+    let index = RouteIndex::from_geojson_coords(&payload.coordinates).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorBody {
+                error: e.to_string(),
+            }),
+        )
+    })?;
+    let profile = simulate_kinematic_drive(&index, &config);
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    Ok(Json(KinematicsResponse {
+        profile,
+        processing_time_ms: (elapsed_ms * 1000.0).round() / 1000.0,
+        engine: "rust",
+    }))
+}
+
 pub fn build_router(state: Arc<AppState>) -> Router {
     let protected_v1 = Router::new()
         .route("/routes/process", post(process_route_handler))
+        .route("/routes/analyze", post(analyze_route_handler))
         .route("/routes/sample", post(sample_route_handler))
         .route("/simulation/trajectory", post(trajectory_handler))
+        .route("/simulation/kinematics", post(kinematics_handler))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_bearer_auth,
@@ -343,5 +466,69 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json["engine"], "rust");
         assert!(json["summary"]["totalDistanceMeters"].as_f64().unwrap() > 2100.0);
+        assert_eq!(json["summary"]["continuity"]["isContinuous"], true);
+    }
+
+    #[tokio::test]
+    async fn kinematics_and_analyze_endpoints_work_with_valid_token() {
+        let app = build_router(Arc::new(AppState {
+            auth_token: Some("secret-token".to_string()),
+        }));
+        let body = r#"{"coordinates":[[106.800,-6.170],[106.800,-6.175],[106.805,-6.175]]}"#;
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/simulation/kinematics")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer secret-token")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["engine"], "rust");
+        assert!(json["profile"]["totalSimulatedSeconds"].as_f64().unwrap() > 20.0);
+
+        let res2 = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/routes/analyze")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer secret-token")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res2.status(), StatusCode::OK);
+        let bytes2 = res2.into_body().collect().await.unwrap().to_bytes();
+        let json2: serde_json::Value = serde_json::from_slice(&bytes2).unwrap();
+        assert_eq!(json2["turns"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_insufficient_coordinates() {
+        let app = build_router(Arc::new(AppState {
+            auth_token: Some("secret-token".to_string()),
+        }));
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/routes/process")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer secret-token")
+                    .body(Body::from(r#"{"coordinates":[[106.8,-6.17]]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     }
 }
