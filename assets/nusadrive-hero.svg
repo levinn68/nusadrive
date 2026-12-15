@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="760" viewBox="0 0 1600 760" role="img" aria-labelledby="title desc">
+<title id="title">NUSADRIVE — Real World. Virtual Drive.</title>
+<desc id="desc">A stylized geospatial night map with a glowing route crossing a modern city, a virtual vehicle marker, and navigation interface panels.</desc>
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#071321"/><stop offset=".55" stop-color="#0b2030"/><stop offset="1" stop-color="#101b31"/></linearGradient>
+  <linearGradient id="route" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#5ce1ff"/><stop offset=".55" stop-color="#6ba8ff"/><stop offset="1" stop-color="#a68bff"/></linearGradient>
+  <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#18364b" stop-opacity=".88"/><stop offset="1" stop-color="#101e31" stop-opacity=".92"/></linearGradient>
+  <radialGradient id="glow"><stop stop-color="#42d8ff" stop-opacity=".32"/><stop offset="1" stop-color="#42d8ff" stop-opacity="0"/></radialGradient>
+  <filter id="blur"><feGaussianBlur stdDeviation="18"/></filter>
+  <filter id="soft"><feGaussianBlur stdDeviation="5"/></filter>
+  <pattern id="grid" width="64" height="64" patternUnits="userSpaceOnUse"><path d="M64 0H0V64" fill="none" stroke="#7fb6d2" stroke-opacity=".09" stroke-width="1"/></pattern>
+</defs>
+<rect width="1600" height="760" rx="34" fill="url(#bg)"/>
+<rect width="1600" height="760" rx="34" fill="url(#grid)"/>
+<ellipse cx="1040" cy="390" rx="560" ry="400" fill="url(#glow)"/>
+<!-- city blocks -->
+<g fill="#16364a" stroke="#4b8299" stroke-opacity=".38" stroke-width="2">
+ <path d="M610 40h150v92H610zM790 40h110v150H790zM940 40h160v100H940zM1140 45h130v150h-130zM1310 40h210v110h-210z"/>
+ <path d="M590 165h125v135H590zM750 215h180v105H750zM965 165h125v145H965zM1125 220h190v110h-190zM1350 180h180v135h-180z"/>
+ <path d="M590 335h170v130H590zM790 345h130v160H790zM950 350h185v115H950zM1165 355h150v155h-150zM1345 345h180v125h-180z"/>
+ <path d="M610 500h130v130H610zM770 535h170v120H770zM970 490h135v150H970zM1130 535h185v110h-185zM1340 500h180v140h-180z"/>
+</g>
+<!-- road network -->
+<g fill="none" stroke="#4c7890" stroke-width="17" stroke-linecap="round" stroke-linejoin="round" opacity=".45">
+ <path d="M550 130L1510 130M550 315L1510 315M550 485L1510 485M700 25L700 690M930 25L930 690M1120 25L1120 690M1330 25L1330 690"/>
+ <path d="M570 660L820 430L1020 390L1240 220L1515 190" stroke-width="11"/>
+</g>
+<g fill="none" stroke="#a1c5d5" stroke-opacity=".18" stroke-width="2" stroke-dasharray="10 14">
+ <path d="M550 130L1510 130M550 315L1510 315M550 485L1510 485M700 25L700 690M930 25L930 690M1120 25L1120 690M1330 25L1330 690"/>
+</g>
+<!-- route -->
+<path d="M590 620C690 565 730 480 825 455S1000 440 1060 365 1155 260 1230 235 1385 205 1490 88" fill="none" stroke="#47dfff" stroke-width="24" opacity=".2" filter="url(#blur)"/>
+<path d="M590 620C690 565 730 480 825 455S1000 440 1060 365 1155 260 1230 235 1385 205 1490 88" fill="none" stroke="url(#route)" stroke-width="8" stroke-linecap="round"/>
+<path d="M590 620C690 565 730 480 825 455S1000 440 1060 365 1155 260 1230 235 1385 205 1490 88" fill="none" stroke="#d9faff" stroke-width="2" stroke-linecap="round" stroke-dasharray="3 17"/>
+<g><circle cx="590" cy="620" r="13" fill="#66e6ff"/><circle cx="590" cy="620" r="25" fill="none" stroke="#66e6ff" stroke-opacity=".5" stroke-width="3"/><circle cx="1490" cy="88" r="13" fill="#a78bfa"/><circle cx="1490" cy="88" r="25" fill="none" stroke="#a78bfa" stroke-opacity=".5" stroke-width="3"/></g>
+<!-- vehicle marker -->
+<g transform="translate(1060 365) rotate(-42)"><circle r="35" fill="#53dfff" opacity=".17" filter="url(#soft)"/><circle r="22" fill="#0c2638" stroke="#8deaff" stroke-width="3"/><path d="M-10 7L0 -13 10 7 0 3Z" fill="#d9faff"/></g>
+<!-- left branding -->
+<g font-family="Inter,Segoe UI,Arial,sans-serif">
+ <text x="86" y="105" fill="#8cecff" font-size="19" font-weight="700" letter-spacing="6">GEOSPATIAL DRIVING EXPERIENCE</text>
+ <text x="80" y="205" fill="#f4fbff" font-size="92" font-weight="800" letter-spacing="-4">NUSA</text>
+ <text x="80" y="295" fill="#75ddff" font-size="92" font-weight="800" letter-spacing="-4">DRIVE</text>
+ <text x="87" y="350" fill="#c4d9e5" font-size="27" font-weight="500">REAL WORLD. VIRTUAL DRIVE.</text>
+ <path d="M88 385H390" stroke="#5cdfff" stroke-width="3" opacity=".8"/>
+ <text x="88" y="435" fill="#a9c5d5" font-size="18">Explore real places.</text>
+ <text x="88" y="466" fill="#a9c5d5" font-size="18">Follow mapped roads.</text>
+ <text x="88" y="497" fill="#a9c5d5" font-size="18">Experience the journey in 3D.</text>
+</g>
+<!-- route info card -->
+<g transform="translate(80 555)">
+ <rect width="385" height="130" rx="20" fill="url(#panel)" stroke="#75cde8" stroke-opacity=".35"/>
+ <text x="24" y="37" fill="#8eddf1" font-family="Inter,Arial,sans-serif" font-size="13" font-weight="700" letter-spacing="2">JOURNEY PREVIEW</text>
+ <text x="24" y="72" fill="#f2f9ff" font-family="Inter,Arial,sans-serif" font-size="20" font-weight="700">A world of routes</text>
+ <text x="24" y="101" fill="#a9c5d5" font-family="Inter,Arial,sans-serif" font-size="14">Geography becomes your playground.</text>
+</g>
+<!-- map labels -->
+<g font-family="Inter,Arial,sans-serif" font-size="12" font-weight="700" letter-spacing="1.5" fill="#9cc8d9" opacity=".75">
+ <text x="800" y="110">NORTH DISTRICT</text><text x="1190" y="570">EAST QUARTER</text><text x="620" y="390">WEST SIDE</text>
+</g>
+<!-- top right HUD -->
+<g transform="translate(1250 28)">
+ <rect width="300" height="54" rx="15" fill="#102b3d" fill-opacity=".9" stroke="#70d6ee" stroke-opacity=".4"/>
+ <circle cx="27" cy="27" r="6" fill="#6de4bd"/><text x="45" y="33" fill="#d9f7ff" font-family="Inter,Arial,sans-serif" font-size="13" font-weight="700" letter-spacing="1.5">GEOGRAPHIC SIMULATION</text>
+</g>
+</svg>
