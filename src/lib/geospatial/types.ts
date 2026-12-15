@@ -25,6 +25,19 @@ export interface RouteManeuver {
   location: GeoPoint;
 }
 
+export interface RouteContinuitySummary {
+  isContinuous: boolean;
+  maxSegmentGapMeters: number;
+  discontinuityIndices: number[];
+}
+
+export interface RouteIntelligence {
+  continuity?: RouteContinuitySummary;
+  sharpTurnCount?: number;
+  originalVertexCount?: number;
+  simplifiedVertexCount?: number;
+}
+
 export interface NormalizedRoute {
   id: string;
   name: string;
@@ -51,6 +64,7 @@ export interface RouteCalculationResult {
   warnings: string[];
   processingEngine?: "rust" | "typescript-fallback";
   processingTimeMs?: number;
+  intelligence?: RouteIntelligence;
 }
 
 export interface ImageryLayerStatus {
@@ -76,6 +90,7 @@ export interface GeocodingProvider {
   readonly name: string;
   readonly attribution: string;
   searchPlaces(query: string, limit?: number): Promise<PlaceResult[]>;
+  reverseGeocode?(lat: number, lng: number): Promise<PlaceResult | null>;
 }
 
 export interface RoutingProvider {

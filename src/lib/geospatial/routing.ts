@@ -3,6 +3,7 @@ import { processRouteWithRust } from "@/lib/geospatial/rust-client";
 import type {
   NormalizedRoute,
   RouteCalculationResult,
+  RouteIntelligence,
   RouteManeuver,
   RoutingProvider,
 } from "@/lib/geospatial/types";
@@ -298,9 +299,10 @@ export class OsrmRoutingProvider implements RoutingProvider {
       throw new RoutingError("Routing provider returned unusable route geometry.", 502, this.name);
     }
 
-    // Offload primary route geometry validation & LOD simplification to Rust when configured
+    // Offload primary route geometry validation, continuity analysis & LOD simplification to Rust
     let processingEngine: "rust" | "typescript-fallback" = "typescript-fallback";
     let processingTimeMs: number | undefined;
+    let intelligence: RouteIntelligence | undefined;
     const primary = normalized[0];
     const epsilon = primary.geometry.coordinates.length > 1500 ? 0.00003 : undefined;
     const rustProcessed = await processRouteWithRust(primary.geometry.coordinates, epsilon);
@@ -308,6 +310,12 @@ export class OsrmRoutingProvider implements RoutingProvider {
     if (rustProcessed) {
       processingEngine = "rust";
       processingTimeMs = rustProcessed.processingTimeMs;
+      intelligence = {
+        continuity: rustProcessed.summary.continuity,
+        sharpTurnCount: rustProcessed.summary.sharpTurnCount,
+        originalVertexCount: rustProcessed.summary.originalVertexCount,
+        simplifiedVertexCount: rustProcessed.summary.simplifiedVertexCount,
+      };
       if (rustProcessed.summary.simplifiedCoordinates.length >= 2) {
         primary.geometry.coordinates = rustProcessed.summary.simplifiedCoordinates;
       }
@@ -321,6 +329,7 @@ export class OsrmRoutingProvider implements RoutingProvider {
       warnings,
       processingEngine,
       processingTimeMs,
+      intelligence,
     };
   }
 }

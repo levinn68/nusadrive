@@ -4,6 +4,8 @@ import { getAuthenticatedUser } from "@/lib/supabase/server";
 import { parsePostgisPoint, toPostgisPoint, type SavedRouteRow } from "@/lib/supabase/types";
 import { sanitizeSearchFilter } from "@/lib/supabase/sanitize";
 
+const MAX_SAVED_ROUTE_COORDS = 50_000;
+
 const createSavedRouteSchema = z.object({
   name: z.string().trim().min(1, "Route name is required.").max(120),
   originName: z.string().trim().min(1).max(200),
@@ -21,7 +23,10 @@ const createSavedRouteSchema = z.object({
   durationSeconds: z.number().finite().nonnegative(),
   routeGeojson: z.object({
     type: z.literal("LineString"),
-    coordinates: z.array(z.tuple([z.number().finite(), z.number().finite()])).min(2),
+    coordinates: z
+      .array(z.tuple([z.number().finite().min(-180).max(180), z.number().finite().min(-90).max(90)]))
+      .min(2, "Route must contain at least 2 coordinates.")
+      .max(MAX_SAVED_ROUTE_COORDS, `Route exceeds maximum of ${MAX_SAVED_ROUTE_COORDS} vertices.`),
   }),
   provider: z.string().trim().min(1).max(120),
   attribution: z.string().trim().min(1).max(300),
@@ -66,12 +71,16 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const scope = searchParams.get("scope") || "mine";
   const safeSearch = sanitizeSearchFilter(searchParams.get("q") || "");
+  const rawLimit = Number(searchParams.get("limit") ?? 25);
+  const rawOffset = Number(searchParams.get("offset") ?? 0);
+  const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(1, Math.floor(rawLimit)), 100) : 25;
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
 
   let query = supabase
     .from("saved_routes")
-    .select("*")
+    .select("*", { count: "exact" })
     .order("created_at", { ascending: false })
-    .limit(50);
+    .range(offset, offset + limit - 1);
 
   if (scope === "public") {
     query = query.eq("is_public", true);
@@ -89,14 +98,25 @@ export async function GET(request: Request) {
     );
   }
 
-  const { data, error } = await query;
+  const { data, error, count } = await query;
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
+  const routes = ((data ?? []) as SavedRouteRow[]).map((row) =>
+    serializeSavedRoute(row, user?.id ?? null)
+  );
+  const total = typeof count === "number" ? count : routes.length;
+
   return NextResponse.json({
-    routes: ((data ?? []) as SavedRouteRow[]).map((row) => serializeSavedRoute(row, user?.id ?? null)),
+    routes,
     configured: true,
+    pagination: {
+      limit,
+      offset,
+      total,
+      hasMore: offset + routes.length < total,
+    },
   });
 }
 

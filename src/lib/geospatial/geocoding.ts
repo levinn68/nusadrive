@@ -12,6 +12,11 @@ interface NominatimItem {
   boundingbox?: [string, string, string, string];
   address?: {
     country_code?: string;
+    road?: string;
+    suburb?: string;
+    city?: string;
+    town?: string;
+    village?: string;
   };
 }
 
@@ -20,9 +25,15 @@ interface CacheEntry {
   results: PlaceResult[];
 }
 
+interface ReverseCacheEntry {
+  expiresAt: number;
+  result: PlaceResult | null;
+}
+
 const CACHE_TTL_MS = 60_000;
 const MAX_CACHE_ENTRIES = 100;
 const searchCache = new Map<string, CacheEntry>();
+const reverseCache = new Map<string, ReverseCacheEntry>();
 
 export class GeocodingError extends Error {
   constructor(
@@ -158,6 +169,115 @@ export class NominatimGeocodingProvider implements GeocodingProvider {
     }
 
     throw lastError ?? new GeocodingError("Unable to reach the geocoding service.", 502, this.name);
+  }
+
+  async reverseGeocode(lat: number, lng: number): Promise<PlaceResult | null> {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      throw new GeocodingError("Coordinates must be finite numbers.", 400, this.name);
+    }
+
+    const cacheKey = `${this.baseUrl}|${lat.toFixed(4)},${lng.toFixed(4)}`;
+    const now = Date.now();
+    const cached = reverseCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return cached.result;
+    }
+
+    const url = new URL(`${this.baseUrl}/reverse`);
+    url.searchParams.set("lat", lat.toFixed(6));
+    url.searchParams.set("lon", lng.toFixed(6));
+    url.searchParams.set("format", "jsonv2");
+    url.searchParams.set("addressdetails", "1");
+
+    let lastError: GeocodingError | null = null;
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+
+      try {
+        const response = await fetch(url.toString(), {
+          method: "GET",
+          headers: {
+            Accept: "application/json",
+            "User-Agent": "NUSADRIVE/1.0 (https://github.com/levinn68/nusadrive)",
+          },
+          signal: controller.signal,
+          cache: "no-store",
+        });
+
+        if (!response.ok) {
+          const isRetryable = response.status >= 502 && response.status <= 504;
+          lastError = new GeocodingError(
+            `Reverse geocoding provider returned HTTP ${response.status}.`,
+            response.status === 429 ? 429 : 502,
+            this.name
+          );
+          if (isRetryable && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 350));
+            continue;
+          }
+          throw lastError;
+        }
+
+        const item = (await response.json()) as NominatimItem & { error?: string };
+        if (item.error) {
+          reverseCache.set(cacheKey, { expiresAt: now + CACHE_TTL_MS, result: null });
+          return null;
+        }
+
+        const resolvedLat = Number(item.lat ?? lat);
+        const resolvedLng = Number(item.lon ?? lng);
+        const parts = (item.display_name || "").split(",").map((s) => s.trim());
+        const shortName =
+          item.name?.trim() ||
+          item.address?.road ||
+          item.address?.suburb ||
+          item.address?.city ||
+          parts[0] ||
+          `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+
+        const result: PlaceResult = {
+          id: `osm-rev-${item.place_id ?? `${lat.toFixed(4)}-${lng.toFixed(4)}`}`,
+          name: shortName,
+          formattedAddress: item.display_name || shortName,
+          lat: Number.isFinite(resolvedLat) ? resolvedLat : lat,
+          lng: Number.isFinite(resolvedLng) ? resolvedLng : lng,
+          category: item.type || item.class,
+          countryCode: item.address?.country_code?.toUpperCase(),
+          provider: this.name,
+          attribution: this.attribution,
+        };
+
+        if (reverseCache.size >= MAX_CACHE_ENTRIES) {
+          const oldestKey = reverseCache.keys().next().value;
+          if (oldestKey) reverseCache.delete(oldestKey);
+        }
+        reverseCache.set(cacheKey, { expiresAt: now + CACHE_TTL_MS, result });
+        return result;
+      } catch (error) {
+        if (error instanceof GeocodingError) {
+          lastError = error;
+          if (attempt === 0 && error.statusCode === 502) continue;
+          throw error;
+        }
+        if (error instanceof Error && error.name === "AbortError") {
+          throw new GeocodingError(
+            "Reverse geocoding timed out while contacting provider.",
+            504,
+            this.name
+          );
+        }
+        throw new GeocodingError("Unable to reach the reverse geocoding service.", 502, this.name);
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    throw (
+      lastError ??
+      new GeocodingError("Unable to reach the reverse geocoding service.", 502, this.name)
+    );
   }
 }
 

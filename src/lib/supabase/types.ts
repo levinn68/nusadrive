@@ -1,5 +1,6 @@
 export type TransportMode = "car" | "motorcycle" | "bus" | "walking" | "cycling";
-export type CameraPreset = "follow" | "chase" | "aerial";
+export type CameraPreset = "cockpit" | "chase" | "follow" | "aerial" | "free";
+export type SimulationMode = "kinematic" | "linear";
 export type PreferredImagery = "auto" | "photorealistic-3d" | "street-level";
 export type ImageryMode = "photorealistic-3d" | "street-level" | "fallback";
 export type UnitSystem = "metric" | "imperial";
@@ -24,6 +25,7 @@ export interface UserPreferencesRow {
   preferred_transport: TransportMode;
   preferred_camera: CameraPreset;
   preferred_imagery: PreferredImagery;
+  simulation_mode: SimulationMode;
   playback_rate: number;
   units: UnitSystem;
   created_at: string;
@@ -60,6 +62,7 @@ export interface SimulationSessionRow {
   progress: number;
   elapsed_seconds: number;
   camera_mode: CameraPreset;
+  simulation_mode: SimulationMode;
   imagery_mode: ImageryMode;
   started_at: string;
   finished_at: string | null;

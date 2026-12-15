@@ -5,8 +5,9 @@ import { getAuthenticatedUser } from "@/lib/supabase/server";
 const updatePreferencesSchema = z.object({
   displayName: z.string().trim().min(1).max(80).optional(),
   preferredTransport: z.enum(["car", "motorcycle", "bus", "walking", "cycling"]).optional(),
-  preferredCamera: z.enum(["follow", "chase", "aerial"]).optional(),
+  preferredCamera: z.enum(["cockpit", "chase", "follow", "aerial", "free"]).optional(),
   preferredImagery: z.enum(["auto", "photorealistic-3d", "street-level"]).optional(),
+  simulationMode: z.enum(["kinematic", "linear"]).optional(),
   playbackRate: z.union([z.literal(0.5), z.literal(1), z.literal(2), z.literal(4)]).optional(),
   units: z.enum(["metric", "imperial"]).optional(),
 });
@@ -78,6 +79,7 @@ export async function PATCH(request: Request) {
   if (v.preferredTransport !== undefined) prefPatch.preferred_transport = v.preferredTransport;
   if (v.preferredCamera !== undefined) prefPatch.preferred_camera = v.preferredCamera;
   if (v.preferredImagery !== undefined) prefPatch.preferred_imagery = v.preferredImagery;
+  if (v.simulationMode !== undefined) prefPatch.simulation_mode = v.simulationMode;
   if (v.playbackRate !== undefined) prefPatch.playback_rate = v.playbackRate;
   if (v.units !== undefined) prefPatch.units = v.units;
 
