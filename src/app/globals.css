@@ -39,6 +39,7 @@ body {
   margin: 0;
   padding: 0;
   min-height: 100%;
+  overflow-x: hidden;
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
@@ -94,6 +95,7 @@ textarea:focus-visible {
 /* App Shell */
 .nd-shell {
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   background: radial-gradient(circle at 50% 0%, #131f33 0%, var(--bg-canvas) 55%);
@@ -244,6 +246,31 @@ textarea:focus-visible {
   height: 44px;
   padding: 0;
   border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.nd-starter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nd-chip-btn {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.nd-chip-btn:hover:not(:disabled) {
+  border-color: var(--accent-bright);
+  color: var(--text-primary);
+  background: var(--accent-soft);
 }
 
 .nd-input,
@@ -339,6 +366,11 @@ textarea:focus-visible {
   gap: 16px;
   padding: 16px 20px 20px;
   min-height: calc(100vh - 68px);
+  min-height: calc(100dvh - 68px);
+}
+
+.nd-workspace.sidebar-collapsed {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .nd-sidebar {
@@ -346,7 +378,7 @@ textarea:focus-visible {
   flex-direction: column;
   gap: 14px;
   min-height: 0;
-  max-height: calc(100vh - 104px);
+  max-height: calc(100dvh - 104px);
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -406,6 +438,7 @@ textarea:focus-visible {
   justify-content: space-between;
   gap: 12px;
   pointer-events: none;
+  flex-wrap: wrap;
 }
 
 .nd-hud-top > * {
@@ -435,7 +468,7 @@ textarea:focus-visible {
   position: absolute;
   left: 14px;
   right: 14px;
-  bottom: 14px;
+  bottom: 34px;
   z-index: 15;
   border-radius: var(--radius-lg);
   padding: 14px 16px;
@@ -486,8 +519,9 @@ textarea:focus-visible {
   border-bottom: 0;
 }
 
-.nd-search-option:hover {
-  background: rgba(96, 165, 250, 0.12);
+.nd-search-option:hover,
+.nd-search-option.active {
+  background: rgba(96, 165, 250, 0.16);
 }
 
 /* Mode Selector */
@@ -581,8 +615,8 @@ textarea:focus-visible {
 
   .nd-viewport-wrap {
     order: 1;
-    min-height: 500px;
-    height: 62vh;
+    min-height: 460px;
+    height: 60dvh;
   }
 }
 
@@ -602,6 +636,23 @@ textarea:focus-visible {
 
   .nd-nav-link {
     padding: 0 11px;
+  }
+
+  .nd-hud-pill {
+    max-width: calc(100vw - 92px);
+    padding: 8px 10px;
+  }
+
+  .nd-playback-dock {
+    left: 10px;
+    right: 10px;
+    bottom: 36px;
+    padding: 12px;
+  }
+
+  .nd-map-controls {
+    top: 120px;
+    right: 10px;
   }
 }
 

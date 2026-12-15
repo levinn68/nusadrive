@@ -20,10 +20,19 @@ interface CesiumViewportProps {
   cameraPreset: CameraPreset;
   imageryMode: ImageryMode;
   isPlaying: boolean;
+  seekVersion?: number;
   onActiveLayerChange?: (label: string) => void;
 }
 
 type CesiumModule = typeof import("cesium");
+
+function shortestAngleDeltaDeg(fromDeg: number, toDeg: number): number {
+  return ((((toDeg - fromDeg) % 360) + 540) % 360) - 180;
+}
+
+function normalizeDeg(deg: number): number {
+  return ((deg % 360) + 360) % 360;
+}
 
 export function CesiumViewport({
   route,
@@ -31,6 +40,7 @@ export function CesiumViewport({
   cameraPreset,
   imageryMode,
   isPlaying,
+  seekVersion = 0,
   onActiveLayerChange,
 }: CesiumViewportProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -42,6 +52,13 @@ export function CesiumViewport({
   const destEntityRef = useRef<import("cesium").Entity | null>(null);
   const vehicleEntityRef = useRef<import("cesium").Entity | null>(null);
   const googleTilesetRef = useRef<import("cesium").Cesium3DTileset | null>(null);
+
+  // Keep latest callback ref so Viewer never re-initializes on parent re-renders
+  const onActiveLayerChangeRef = useRef(onActiveLayerChange);
+  onActiveLayerChangeRef.current = onActiveLayerChange;
+
+  const smoothedHeadingRef = useRef<number | null>(null);
+  const lastAppliedSeekRef = useRef<number>(seekVersion);
 
   const [ready, setReady] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
@@ -68,7 +85,7 @@ export function CesiumViewport({
     });
   }, [route]);
 
-  // Initialize Cesium Viewer once
+  // Initialize Cesium Viewer strictly once
   useEffect(() => {
     let cancelled = false;
 
@@ -125,10 +142,11 @@ export function CesiumViewport({
           try {
             viewer.scene.setTerrain(Cesium.Terrain.fromWorldTerrain());
             const osmBuildings = await Cesium.createOsmBuildingsAsync();
-            if (!cancelled) {
+            if (!cancelled && !viewer.isDestroyed()) {
               viewer.scene.primitives.add(osmBuildings);
-              setActiveLayerLabel("OpenStreetMap + Cesium World Terrain & 3D Buildings");
-              onActiveLayerChange?.("OpenStreetMap + Cesium World Terrain & 3D Buildings");
+              const label = "OpenStreetMap + Cesium World Terrain & 3D Buildings";
+              setActiveLayerLabel(label);
+              onActiveLayerChangeRef.current?.(label);
             }
           } catch {
             // Keep clean OSM WGS84 globe if Ion terrain/buildings fail
@@ -157,7 +175,7 @@ export function CesiumViewport({
       }
       viewerRef.current = null;
     };
-  }, [onActiveLayerChange]);
+  }, []);
 
   // Toggle optional Google Photorealistic 3D Tiles when configured and selected
   useEffect(() => {
@@ -178,16 +196,17 @@ export function CesiumViewport({
               viewer.scene.primitives.add(tileset);
               googleTilesetRef.current = tileset;
               setActiveLayerLabel("Google Photorealistic 3D Tiles");
-              onActiveLayerChange?.("Google Photorealistic 3D Tiles");
+              onActiveLayerChangeRef.current?.("Google Photorealistic 3D Tiles");
             }
           } catch {
-            setActiveLayerLabel("OpenStreetMap WGS84 Globe (3D Tiles unavailable)");
-            onActiveLayerChange?.("OpenStreetMap WGS84 Globe (3D Tiles unavailable)");
+            const fallbackLabel = "OpenStreetMap WGS84 Globe (3D Tiles unavailable)";
+            setActiveLayerLabel(fallbackLabel);
+            onActiveLayerChangeRef.current?.(fallbackLabel);
           }
         } else {
           googleTilesetRef.current.show = true;
           setActiveLayerLabel("Google Photorealistic 3D Tiles");
-          onActiveLayerChange?.("Google Photorealistic 3D Tiles");
+          onActiveLayerChangeRef.current?.("Google Photorealistic 3D Tiles");
         }
       } else if (googleTilesetRef.current) {
         googleTilesetRef.current.show = false;
@@ -195,18 +214,20 @@ export function CesiumViewport({
           ? "OpenStreetMap + Cesium World Terrain & 3D Buildings"
           : "OpenStreetMap WGS84 Globe";
         setActiveLayerLabel(label);
-        onActiveLayerChange?.(label);
+        onActiveLayerChangeRef.current?.(label);
       }
     }
 
     syncGoogleTiles();
-  }, [ready, imageryMode, onActiveLayerChange]);
+  }, [ready, imageryMode]);
 
   // Render active route polyline + origin/destination pins without reinitializing Viewer
   useEffect(() => {
     const viewer = viewerRef.current;
     const Cesium = cesiumRef.current;
     if (!ready || !viewer || !Cesium) return;
+
+    smoothedHeadingRef.current = null;
 
     if (routeEntityRef.current) {
       viewer.entities.remove(routeEntityRef.current);
@@ -221,7 +242,13 @@ export function CesiumViewport({
       destEntityRef.current = null;
     }
 
-    if (!route || route.geometry.coordinates.length < 2) return;
+    if (!route || route.geometry.coordinates.length < 2) {
+      if (vehicleEntityRef.current) {
+        viewer.entities.remove(vehicleEntityRef.current);
+        vehicleEntityRef.current = null;
+      }
+      return;
+    }
 
     const flatCoords: number[] = [];
     for (const [lng, lat] of route.geometry.coordinates) {
@@ -264,7 +291,7 @@ export function CesiumViewport({
     fitRoute();
   }, [ready, route, fitRoute]);
 
-  // Update moving route marker & camera rig smoothly on every sample update
+  // Update moving route marker & camera rig smoothly on playback or explicit seek
   useEffect(() => {
     const viewer = viewerRef.current;
     const Cesium = cesiumRef.current;
@@ -291,8 +318,28 @@ export function CesiumViewport({
       vehicleEntityRef.current.position = new Cesium.ConstantPositionProperty(targetPos);
     }
 
-    // Apply camera preset when playing or actively scrubbing
-    const headingRad = Cesium.Math.toRadians(sample.headingDegrees);
+    const didSeek = seekVersion !== lastAppliedSeekRef.current;
+    if (didSeek) {
+      lastAppliedSeekRef.current = seekVersion;
+    }
+
+    // Only drive the camera when playing or after an explicit user seek/preset change.
+    // While paused, respect manual pan, orbit, and zoom.
+    if (!isPlaying && !didSeek) {
+      return;
+    }
+
+    const rawHeading = sample.headingDegrees;
+    let effectiveHeading: number;
+    if (smoothedHeadingRef.current === null || didSeek) {
+      effectiveHeading = normalizeDeg(rawHeading);
+    } else {
+      const delta = shortestAngleDeltaDeg(smoothedHeadingRef.current, rawHeading);
+      effectiveHeading = normalizeDeg(smoothedHeadingRef.current + delta * 0.22);
+    }
+    smoothedHeadingRef.current = effectiveHeading;
+
+    const headingRad = Cesium.Math.toRadians(effectiveHeading);
     let pitchDeg = -22;
     let rangeMeters = 140;
 
@@ -304,15 +351,13 @@ export function CesiumViewport({
       rangeMeters = 720;
     }
 
-    if (isPlaying || sample.progress > 0) {
-      const transform = Cesium.Transforms.eastNorthUpToFixedFrame(targetPos);
-      viewer.camera.lookAtTransform(
-        transform,
-        new Cesium.HeadingPitchRange(headingRad, Cesium.Math.toRadians(pitchDeg), rangeMeters)
-      );
-      viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
-    }
-  }, [ready, sample, cameraPreset, isPlaying]);
+    const transform = Cesium.Transforms.eastNorthUpToFixedFrame(targetPos);
+    viewer.camera.lookAtTransform(
+      transform,
+      new Cesium.HeadingPitchRange(headingRad, Cesium.Math.toRadians(pitchDeg), rangeMeters)
+    );
+    viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+  }, [ready, sample, cameraPreset, isPlaying, seekVersion]);
 
   useEffect(() => {
     function onFsChange() {

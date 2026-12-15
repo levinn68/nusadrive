@@ -13,6 +13,7 @@ import {
   Camera,
   Car,
   CheckCircle2,
+  Cpu,
   Eye,
   Footprints,
   Info,
@@ -20,10 +21,13 @@ import {
   Loader2,
   MapPin,
   Navigation,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pause,
   Play,
   RotateCcw,
   Route as RouteIcon,
+  Sparkles,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { CesiumViewport } from "@/components/CesiumViewport";
@@ -68,6 +72,24 @@ const CAMERA_PRESETS: { value: CameraPreset; label: string }[] = [
 
 const PLAYBACK_RATES: PlaybackRate[] = [0.5, 1, 2, 4];
 
+// Real geographic coordinates routed live through OSRM (never synthetic geometry)
+const STARTER_ROUTES: {
+  label: string;
+  origin: { name: string; point: GeoPoint };
+  destination: { name: string; point: GeoPoint };
+}[] = [
+  {
+    label: "Jakarta: Monas → Bundaran HI",
+    origin: { name: "Monas, Jakarta", point: { lat: -6.1754, lng: 106.8272 } },
+    destination: { name: "Bundaran HI, Jakarta", point: { lat: -6.195, lng: 106.823 } },
+  },
+  {
+    label: "Bali: Kuta → Uluwatu",
+    origin: { name: "Kuta Beach, Bali", point: { lat: -8.7184, lng: 115.1686 } },
+    destination: { name: "Uluwatu Temple, Bali", point: { lat: -8.8291, lng: 115.0849 } },
+  },
+];
+
 export function ExploreWorkspace() {
   const searchParams = useSearchParams();
   const routeIdParam = searchParams.get("routeId");
@@ -87,6 +109,8 @@ export function ExploreWorkspace() {
   } | null>(null);
   const [travelMode, setTravelMode] = useState<TransportMode>("car");
   const [units, setUnits] = useState<UnitSystem>("metric");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [seekVersion, setSeekVersion] = useState(0);
 
   const [calculating, setCalculating] = useState(false);
   const [routeError, setRouteError] = useState<string | null>(null);
@@ -279,6 +303,23 @@ export function ExploreWorkspace() {
     [user, activeSavedRouteId]
   );
 
+  // Guard animation loop against background tab throttling / delta spikes
+  useEffect(() => {
+    function handleVisibility() {
+      if (document.hidden) {
+        lastFrameRef.current = null;
+        if (controllerRef.current.getSnapshot().status === "playing") {
+          setSnapshot(controllerRef.current.pause());
+          syncSession("paused");
+        }
+      } else {
+        lastFrameRef.current = null;
+      }
+    }
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
+  }, [syncSession]);
+
   // Drift-free animation loop
   useEffect(() => {
     if (snapshot.status !== "playing") {
@@ -294,7 +335,7 @@ export function ExploreWorkspace() {
       if (lastFrameRef.current === null) {
         lastFrameRef.current = now;
       }
-      const deltaSeconds = (now - lastFrameRef.current) / 1000;
+      const deltaSeconds = Math.min((now - lastFrameRef.current) / 1000, 0.25);
       lastFrameRef.current = now;
 
       const next = controllerRef.current.tick(deltaSeconds);
@@ -315,6 +356,61 @@ export function ExploreWorkspace() {
       }
     };
   }, [snapshot.status, syncSession]);
+
+  const handlePlayPause = useCallback(() => {
+    if (controllerRef.current.getSnapshot().status === "playing") {
+      setSnapshot(controllerRef.current.pause());
+      syncSession("paused");
+    } else {
+      setSnapshot(controllerRef.current.play());
+      syncSession("started");
+    }
+  }, [syncSession]);
+
+  const handleRestart = useCallback(() => {
+    setSnapshot(controllerRef.current.restart());
+    setSeekVersion((v) => v + 1);
+  }, []);
+
+  const handleCameraPreset = useCallback((preset: CameraPreset) => {
+    setSnapshot(controllerRef.current.setCameraPreset(preset));
+    setSeekVersion((v) => v + 1);
+  }, []);
+
+  // Cockpit keyboard shortcuts (Space = play/pause, R = restart, 1/2/3 = camera presets)
+  useEffect(() => {
+    if (!activeRoute) return;
+
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.code === "Space") {
+        e.preventDefault();
+        handlePlayPause();
+      } else if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        handleRestart();
+      } else if (e.key === "1") {
+        handleCameraPreset("follow");
+      } else if (e.key === "2") {
+        handleCameraPreset("chase");
+      } else if (e.key === "3") {
+        handleCameraPreset("aerial");
+      }
+    }
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeRoute, handlePlayPause, handleRestart, handleCameraPreset]);
 
   const recordRecentSearch = useCallback(
     async (place: PlaceResult) => {
@@ -337,52 +433,70 @@ export function ExploreWorkspace() {
     [user]
   );
 
+  const calculateRouteBetween = useCallback(
+    async (
+      origin: { name: string; point: GeoPoint },
+      destination: { name: string; point: GeoPoint },
+      mode: TransportMode
+    ) => {
+      setCalculating(true);
+      setRouteError(null);
+      setSaveFeedback(null);
+      setActiveSavedRouteId(null);
+      activeSessionIdRef.current = null;
+      setSnapshot(controllerRef.current.setLoading());
+
+      try {
+        const res = await fetch("/api/routes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            origin: origin.point,
+            destination: destination.point,
+            travelMode: mode,
+            alternatives: true,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          const message = data.error || "Unable to calculate route.";
+          setRouteError(message);
+          setSnapshot(controllerRef.current.setError(message));
+          return;
+        }
+
+        const calc = data as RouteCalculationResult;
+        setRouteResult(calc);
+        setSelectedRouteIndex(0);
+        setSaveName(`${origin.name} to ${destination.name}`);
+        setSnapshot(controllerRef.current.loadRoute(calc.primary));
+        runCoverageCheck(calc.primary);
+      } catch {
+        const message = "Network error while contacting the routing service.";
+        setRouteError(message);
+        setSnapshot(controllerRef.current.setError(message));
+      } finally {
+        setCalculating(false);
+      }
+    },
+    [runCoverageCheck]
+  );
+
   const handleCalculateRoute = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!originPlace || !destinationPlace) {
       setRouteError("Select both an origin and a destination from the place search suggestions.");
       return;
     }
+    await calculateRouteBetween(originPlace, destinationPlace, travelMode);
+  };
 
-    setCalculating(true);
-    setRouteError(null);
-    setSaveFeedback(null);
-    setActiveSavedRouteId(null);
-    activeSessionIdRef.current = null;
-    setSnapshot(controllerRef.current.setLoading());
-
-    try {
-      const res = await fetch("/api/routes", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          origin: originPlace.point,
-          destination: destinationPlace.point,
-          travelMode,
-          alternatives: true,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        const message = data.error || "Unable to calculate route.";
-        setRouteError(message);
-        setSnapshot(controllerRef.current.setError(message));
-        return;
-      }
-
-      const calc = data as RouteCalculationResult;
-      setRouteResult(calc);
-      setSelectedRouteIndex(0);
-      setSaveName(`${originPlace.name} to ${destinationPlace.name}`);
-      setSnapshot(controllerRef.current.loadRoute(calc.primary));
-      runCoverageCheck(calc.primary);
-    } catch {
-      const message = "Network error while contacting the routing service.";
-      setRouteError(message);
-      setSnapshot(controllerRef.current.setError(message));
-    } finally {
-      setCalculating(false);
-    }
+  const handleStarterRoute = (starter: (typeof STARTER_ROUTES)[number]) => {
+    setOriginText(starter.origin.name);
+    setDestinationText(starter.destination.name);
+    setOriginPlace(starter.origin);
+    setDestinationPlace(starter.destination);
+    void calculateRouteBetween(starter.origin, starter.destination, travelMode);
   };
 
   const handleSelectAlternative = (idx: number) => {
@@ -398,20 +512,6 @@ export function ExploreWorkspace() {
     setDestinationText(originText);
     setOriginPlace(destinationPlace);
     setDestinationPlace(originPlace);
-  };
-
-  const handlePlayPause = () => {
-    if (snapshot.status === "playing") {
-      setSnapshot(controllerRef.current.pause());
-      syncSession("paused");
-    } else {
-      setSnapshot(controllerRef.current.play());
-      syncSession("started");
-    }
-  };
-
-  const handleRestart = () => {
-    setSnapshot(controllerRef.current.restart());
   };
 
   const handleSaveRoute = async (e: React.FormEvent) => {
@@ -455,390 +555,447 @@ export function ExploreWorkspace() {
   };
 
   return (
-    <div className="nd-workspace">
+    <div className={`nd-workspace ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
       {/* Left Sidebar: Route Planner, Alternatives, Coverage, Turn-by-Turn */}
-      <aside className="nd-sidebar" aria-label="Route planner and journey details">
-        <section className="nd-panel">
-          <div className="nd-panel-title">
-            <div>
-              <div className="nd-eyebrow">Geospatial Planner</div>
-              <span style={{ fontSize: 17, fontWeight: 700 }}>Plan a Real-World Drive</span>
-            </div>
-            <button
-              type="button"
-              className="nd-btn nd-btn-icon"
-              onClick={handleSwap}
-              aria-label="Swap origin and destination"
-              title="Swap origin and destination"
-            >
-              <ArrowUpDown size={16} />
-            </button>
-          </div>
-
-          <form onSubmit={handleCalculateRoute} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <PlaceSearchInput
-              id="origin-input"
-              label="Origin"
-              placeholder="Search starting city, road, or landmark"
-              value={originText}
-              dotColor="origin"
-              onValueChange={(val) => {
-                setOriginText(val);
-                if (!val) setOriginPlace(null);
-              }}
-              onSelectPlace={(place) => {
-                setOriginPlace({ name: place.name, point: { lat: place.lat, lng: place.lng } });
-                recordRecentSearch(place);
-              }}
-            />
-
-            <PlaceSearchInput
-              id="destination-input"
-              label="Destination"
-              placeholder="Search destination address or landmark"
-              value={destinationText}
-              dotColor="destination"
-              onValueChange={(val) => {
-                setDestinationText(val);
-                if (!val) setDestinationPlace(null);
-              }}
-              onSelectPlace={(place) => {
-                setDestinationPlace({
-                  name: place.name,
-                  point: { lat: place.lat, lng: place.lng },
-                });
-                recordRecentSearch(place);
-              }}
-            />
-
-            <div>
-              <div className="nd-eyebrow" style={{ marginBottom: 6 }}>
-                Travel Profile
+      {!sidebarCollapsed && (
+        <aside className="nd-sidebar" aria-label="Route planner and journey details">
+          <section className="nd-panel">
+            <div className="nd-panel-title">
+              <div>
+                <div className="nd-eyebrow">Geospatial Planner</div>
+                <span style={{ fontSize: 17, fontWeight: 700 }}>Plan a Real-World Drive</span>
               </div>
-              <div className="nd-mode-grid" role="radiogroup" aria-label="Travel mode">
-                {TRANSPORT_MODES.map(({ value, label, icon: Icon }) => (
+              <button
+                type="button"
+                className="nd-btn nd-btn-icon"
+                onClick={handleSwap}
+                aria-label="Swap origin and destination"
+                title="Swap origin and destination"
+              >
+                <ArrowUpDown size={16} />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleCalculateRoute}
+              style={{ display: "flex", flexDirection: "column", gap: 12 }}
+            >
+              <PlaceSearchInput
+                id="origin-input"
+                label="Origin"
+                placeholder="Search starting city, road, or landmark"
+                value={originText}
+                dotColor="origin"
+                onValueChange={(val) => {
+                  setOriginText(val);
+                  if (!val) setOriginPlace(null);
+                }}
+                onSelectPlace={(place) => {
+                  setOriginPlace({ name: place.name, point: { lat: place.lat, lng: place.lng } });
+                  recordRecentSearch(place);
+                }}
+              />
+
+              <PlaceSearchInput
+                id="destination-input"
+                label="Destination"
+                placeholder="Search destination address or landmark"
+                value={destinationText}
+                dotColor="destination"
+                onValueChange={(val) => {
+                  setDestinationText(val);
+                  if (!val) setDestinationPlace(null);
+                }}
+                onSelectPlace={(place) => {
+                  setDestinationPlace({
+                    name: place.name,
+                    point: { lat: place.lat, lng: place.lng },
+                  });
+                  recordRecentSearch(place);
+                }}
+              />
+
+              <div>
+                <div className="nd-eyebrow" style={{ marginBottom: 6 }}>
+                  Travel Profile
+                </div>
+                <div className="nd-mode-grid" role="radiogroup" aria-label="Travel mode">
+                  {TRANSPORT_MODES.map(({ value, label, icon: Icon }) => (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={travelMode === value}
+                      className={`nd-mode-btn ${travelMode === value ? "active" : ""}`}
+                      onClick={() => setTravelMode(value)}
+                    >
+                      <Icon size={15} aria-hidden="true" />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {routeError && (
+                <div className="nd-alert nd-alert-error" role="alert">
+                  <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                  <span>{routeError}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                className="nd-btn nd-btn-primary"
+                disabled={calculating || !originPlace || !destinationPlace}
+              >
+                {calculating ? (
+                  <>
+                    <Loader2 size={16} style={{ animation: "spin 1s linear infinite" }} />
+                    <span>Calculating Road Route...</span>
+                  </>
+                ) : (
+                  <>
+                    <RouteIcon size={16} />
+                    <span>Calculate Real Route</span>
+                  </>
+                )}
+              </button>
+            </form>
+
+            {/* Quick Live OSRM Starter Corridors */}
+            <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--border-subtle)" }}>
+              <div
+                className="nd-eyebrow"
+                style={{ marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}
+              >
+                <Sparkles size={12} color="var(--accent-bright)" aria-hidden="true" />
+                <span>Quick Live Corridors</span>
+              </div>
+              <div className="nd-starter-chips">
+                {STARTER_ROUTES.map((starter) => (
                   <button
-                    key={value}
+                    key={starter.label}
                     type="button"
-                    role="radio"
-                    aria-checked={travelMode === value}
-                    className={`nd-mode-btn ${travelMode === value ? "active" : ""}`}
-                    onClick={() => setTravelMode(value)}
+                    className="nd-chip-btn"
+                    disabled={calculating}
+                    onClick={() => handleStarterRoute(starter)}
                   >
-                    <Icon size={15} aria-hidden="true" />
-                    <span>{label}</span>
+                    {starter.label}
                   </button>
                 ))}
               </div>
             </div>
-
-            {routeError && (
-              <div className="nd-alert nd-alert-error" role="alert">
-                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-                <span>{routeError}</span>
-              </div>
-            )}
-
-            <button
-              type="submit"
-              className="nd-btn nd-btn-primary"
-              disabled={calculating || !originPlace || !destinationPlace}
-            >
-              {calculating ? (
-                <>
-                  <Loader2 size={16} style={{ animation: "spin 1s linear infinite" }} />
-                  <span>Calculating Road Route...</span>
-                </>
-              ) : (
-                <>
-                  <RouteIcon size={16} />
-                  <span>Calculate Real Route</span>
-                </>
-              )}
-            </button>
-          </form>
-        </section>
-
-        {/* Calculated Routes & Save */}
-        {activeRoute && (
-          <section className="nd-panel" aria-label="Calculated routes">
-            <div className="nd-panel-title">
-              <span>Road Routes ({allRoutes.length})</span>
-              {user ? (
-                <button
-                  type="button"
-                  className="nd-btn"
-                  style={{ minHeight: 34, padding: "0 11px", fontSize: 12 }}
-                  onClick={() => setSaveOpen((prev) => !prev)}
-                >
-                  {activeSavedRouteId ? <BookmarkCheck size={14} /> : <Bookmark size={14} />}
-                  <span>{activeSavedRouteId ? "Saved" : "Save Route"}</span>
-                </button>
-              ) : (
-                <Link
-                  href="/auth"
-                  className="nd-badge nd-badge-accent"
-                  title="Sign in to save routes"
-                >
-                  Sign in to save
-                </Link>
-              )}
-            </div>
-
-            {saveFeedback && (
-              <div className="nd-alert nd-alert-success" style={{ marginBottom: 10 }}>
-                <CheckCircle2 size={15} style={{ flexShrink: 0, marginTop: 2 }} />
-                <span>{saveFeedback}</span>
-              </div>
-            )}
-
-            {saveOpen && user && (
-              <form
-                onSubmit={handleSaveRoute}
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 10,
-                  marginBottom: 12,
-                  padding: 12,
-                  borderRadius: 12,
-                  background: "var(--bg-surface)",
-                  border: "1px solid var(--border-subtle)",
-                }}
-              >
-                <input
-                  type="text"
-                  className="nd-input"
-                  value={saveName}
-                  onChange={(e) => setSaveName(e.target.value)}
-                  placeholder="Route title"
-                  required
-                />
-                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}>
-                  <input
-                    type="checkbox"
-                    checked={savePublic}
-                    onChange={(e) => setSavePublic(e.target.checked)}
-                  />
-                  <span>Make route publicly discoverable</span>
-                </label>
-                <button type="submit" className="nd-btn nd-btn-primary" disabled={saving}>
-                  {saving ? "Saving..." : "Confirm Save"}
-                </button>
-              </form>
-            )}
-
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {allRoutes.map((candidate, idx) => {
-                const selected = idx === selectedRouteIndex;
-                return (
-                  <button
-                    key={candidate.id}
-                    type="button"
-                    onClick={() => handleSelectAlternative(idx)}
-                    style={{
-                      width: "100%",
-                      textAlign: "left",
-                      padding: 12,
-                      borderRadius: 14,
-                      border: `1px solid ${
-                        selected ? "var(--accent-bright)" : "var(--border-subtle)"
-                      }`,
-                      background: selected ? "var(--accent-soft)" : "var(--bg-surface)",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 4,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        gap: 8,
-                      }}
-                    >
-                      <strong style={{ fontSize: 13 }}>{candidate.name}</strong>
-                      <span className="nd-badge">
-                        {formatDistance(candidate.distanceMeters, units)}
-                      </span>
-                    </div>
-                    <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                      Est. {formatDuration(candidate.durationSeconds)} ·{" "}
-                      {candidate.geometry.coordinates.length} GPS nodes
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {activeRoute.warnings.length > 0 && (
-              <div className="nd-alert nd-alert-warning" style={{ marginTop: 10 }}>
-                <Info size={15} style={{ flexShrink: 0, marginTop: 2 }} />
-                <span>{activeRoute.warnings.join(" ")}</span>
-              </div>
-            )}
           </section>
-        )}
 
-        {/* Honest Imagery Coverage Panel */}
-        <section className="nd-panel" aria-label="Imagery layer coverage">
-          <div className="nd-panel-title">
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-              <Layers size={15} color="var(--accent-bright)" />
-              Imagery Coverage
-            </span>
-            {coverageLoading && <span className="nd-badge">Checking...</span>}
-          </div>
-
-          {!coverage ? (
-            <p style={{ margin: 0, fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.5 }}>
-              Calculate a road route to inspect real-world imagery availability (Photorealistic 3D
-              Tiles, Street-Level Panoramas, or OpenStreetMap WGS84 fallback).
-            </p>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span>Photorealistic 3D Tiles</span>
-                <span
-                  className={`nd-badge ${
-                    coverage.photorealistic3d.available ? "nd-badge-success" : "nd-badge-warning"
-                  }`}
-                >
-                  {coverage.photorealistic3d.available ? "Available" : "Unavailable"}
-                </span>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span>Street-Level Panoramas</span>
-                <span
-                  className={`nd-badge ${
-                    coverage.streetLevel.available ? "nd-badge-success" : "nd-badge-warning"
-                  }`}
-                >
-                  {coverage.streetLevel.available ? "Detected" : "Unavailable"}
-                </span>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span>OpenStreetMap 3D Globe</span>
-                <span className="nd-badge nd-badge-success">Active Fallback</span>
-              </div>
-
-              {coverage.fallback.reason && (
-                <p style={{ margin: "4px 0 0", color: "var(--text-muted)", lineHeight: 1.45 }}>
-                  {coverage.fallback.reason}
-                </p>
-              )}
-
-              {coverage.photorealistic3d.available && (
-                <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
-                  {(["photorealistic-3d", "fallback"] as ImageryMode[]).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      className={`nd-btn ${snapshot.imageryMode === mode ? "nd-btn-primary" : ""}`}
-                      style={{ flex: 1, minHeight: 34, fontSize: 11 }}
-                      onClick={() =>
-                        setSnapshot(controllerRef.current.setImageryMode(mode))
-                      }
+          {/* Calculated Routes & Save */}
+          {activeRoute && (
+            <section className="nd-panel" aria-label="Calculated routes">
+              <div className="nd-panel-title">
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span>Road Routes ({allRoutes.length})</span>
+                  {routeResult?.processingEngine && (
+                    <span
+                      className={`nd-badge ${
+                        routeResult.processingEngine === "rust"
+                          ? "nd-badge-success"
+                          : "nd-badge-accent"
+                      }`}
+                      title="Geospatial geometry processing engine"
                     >
-                      {mode === "photorealistic-3d" ? "3D Tiles" : "OSM Globe"}
-                    </button>
-                  ))}
+                      <Cpu size={11} aria-hidden="true" />
+                      {routeResult.processingEngine === "rust" ? "Rust Engine" : "TS Engine"}
+                      {typeof routeResult.processingTimeMs === "number"
+                        ? ` · ${routeResult.processingTimeMs.toFixed(1)}ms`
+                        : ""}
+                    </span>
+                  )}
+                </div>
+                {user ? (
+                  <button
+                    type="button"
+                    className="nd-btn"
+                    style={{ minHeight: 34, padding: "0 11px", fontSize: 12 }}
+                    onClick={() => setSaveOpen((prev) => !prev)}
+                  >
+                    {activeSavedRouteId ? <BookmarkCheck size={14} /> : <Bookmark size={14} />}
+                    <span>{activeSavedRouteId ? "Saved" : "Save Route"}</span>
+                  </button>
+                ) : (
+                  <Link
+                    href="/auth"
+                    className="nd-badge nd-badge-accent"
+                    title="Sign in to save routes"
+                  >
+                    Sign in to save
+                  </Link>
+                )}
+              </div>
+
+              {saveFeedback && (
+                <div className="nd-alert nd-alert-success" style={{ marginBottom: 10 }}>
+                  <CheckCircle2 size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+                  <span>{saveFeedback}</span>
                 </div>
               )}
-            </div>
-          )}
-        </section>
 
-        {/* Turn-by-Turn Maneuvers */}
-        {activeRoute && activeRoute.maneuvers.length > 0 && (
-          <section className="nd-panel" aria-label="Turn-by-turn directions">
+              {saveOpen && user && (
+                <form
+                  onSubmit={handleSaveRoute}
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 10,
+                    marginBottom: 12,
+                    padding: 12,
+                    borderRadius: 12,
+                    background: "var(--bg-surface)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="nd-input"
+                    value={saveName}
+                    onChange={(e) => setSaveName(e.target.value)}
+                    placeholder="Route title"
+                    required
+                  />
+                  <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      checked={savePublic}
+                      onChange={(e) => setSavePublic(e.target.checked)}
+                    />
+                    <span>Make route publicly discoverable</span>
+                  </label>
+                  <button type="submit" className="nd-btn nd-btn-primary" disabled={saving}>
+                    {saving ? "Saving..." : "Confirm Save"}
+                  </button>
+                </form>
+              )}
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {allRoutes.map((candidate, idx) => {
+                  const selected = idx === selectedRouteIndex;
+                  return (
+                    <button
+                      key={candidate.id}
+                      type="button"
+                      onClick={() => handleSelectAlternative(idx)}
+                      style={{
+                        width: "100%",
+                        textAlign: "left",
+                        padding: 12,
+                        borderRadius: 14,
+                        border: `1px solid ${
+                          selected ? "var(--accent-bright)" : "var(--border-subtle)"
+                        }`,
+                        background: selected ? "var(--accent-soft)" : "var(--bg-surface)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 4,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: 8,
+                        }}
+                      >
+                        <strong style={{ fontSize: 13 }}>{candidate.name}</strong>
+                        <span className="nd-badge">
+                          {formatDistance(candidate.distanceMeters, units)}
+                        </span>
+                      </div>
+                      <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                        Est. {formatDuration(candidate.durationSeconds)} ·{" "}
+                        {candidate.geometry.coordinates.length} GPS nodes
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeRoute.warnings.length > 0 && (
+                <div className="nd-alert nd-alert-warning" style={{ marginTop: 10 }}>
+                  <Info size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+                  <span>{activeRoute.warnings.join(" ")}</span>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Honest Imagery Coverage Panel */}
+          <section className="nd-panel" aria-label="Imagery layer coverage">
             <div className="nd-panel-title">
-              <span>Turn-by-Turn ({activeRoute.maneuvers.length})</span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                <Layers size={15} color="var(--accent-bright)" />
+                Imagery Coverage
+              </span>
+              {coverageLoading && <span className="nd-badge">Checking...</span>}
             </div>
-            <ol
-              style={{
-                margin: 0,
-                padding: 0,
-                listStyle: "none",
-                display: "flex",
-                flexDirection: "column",
-                gap: 8,
-                maxHeight: 260,
-                overflowY: "auto",
-              }}
-            >
-              {activeRoute.maneuvers.map((step) => {
-                const isCurrent = activeManeuver?.index === step.index;
-                return (
-                  <li
-                    key={step.index}
-                    style={{
-                      padding: "8px 10px",
-                      borderRadius: 10,
-                      border: `1px solid ${
-                        isCurrent ? "var(--accent-bright)" : "var(--border-subtle)"
-                      }`,
-                      background: isCurrent ? "var(--accent-soft)" : "var(--bg-surface)",
-                      fontSize: 12,
-                    }}
+
+            {!coverage ? (
+              <p style={{ margin: 0, fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+                Calculate a road route to inspect real-world imagery availability (Photorealistic 3D
+                Tiles, Street-Level Panoramas, or OpenStreetMap WGS84 fallback).
+              </p>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 12 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span>Photorealistic 3D Tiles</span>
+                  <span
+                    className={`nd-badge ${
+                      coverage.photorealistic3d.available ? "nd-badge-success" : "nd-badge-warning"
+                    }`}
                   >
-                    <div style={{ fontWeight: 600 }}>{step.instruction}</div>
-                    <div style={{ color: "var(--text-muted)", marginTop: 2 }}>
-                      {formatDistance(step.distanceMeters, units)} ·{" "}
-                      {formatDuration(step.durationSeconds)}
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
+                    {coverage.photorealistic3d.available ? "Available" : "Unavailable"}
+                  </span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span>Street-Level Panoramas</span>
+                  <span
+                    className={`nd-badge ${
+                      coverage.streetLevel.available ? "nd-badge-success" : "nd-badge-warning"
+                    }`}
+                  >
+                    {coverage.streetLevel.available ? "Detected" : "Unavailable"}
+                  </span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span>OpenStreetMap 3D Globe</span>
+                  <span className="nd-badge nd-badge-success">Active Fallback</span>
+                </div>
+
+                {coverage.fallback.reason && (
+                  <p style={{ margin: "4px 0 0", color: "var(--text-muted)", lineHeight: 1.45 }}>
+                    {coverage.fallback.reason}
+                  </p>
+                )}
+
+                {coverage.photorealistic3d.available && (
+                  <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                    {(["photorealistic-3d", "fallback"] as ImageryMode[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={`nd-btn ${snapshot.imageryMode === mode ? "nd-btn-primary" : ""}`}
+                        style={{ flex: 1, minHeight: 34, fontSize: 11 }}
+                        onClick={() =>
+                          setSnapshot(controllerRef.current.setImageryMode(mode))
+                        }
+                      >
+                        {mode === "photorealistic-3d" ? "3D Tiles" : "OSM Globe"}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </section>
-        )}
-      </aside>
+
+          {/* Turn-by-Turn Maneuvers */}
+          {activeRoute && activeRoute.maneuvers.length > 0 && (
+            <section className="nd-panel" aria-label="Turn-by-turn directions">
+              <div className="nd-panel-title">
+                <span>Turn-by-Turn ({activeRoute.maneuvers.length})</span>
+              </div>
+              <ol
+                style={{
+                  margin: 0,
+                  padding: 0,
+                  listStyle: "none",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                  maxHeight: 260,
+                  overflowY: "auto",
+                }}
+              >
+                {activeRoute.maneuvers.map((step) => {
+                  const isCurrent = activeManeuver?.index === step.index;
+                  return (
+                    <li
+                      key={step.index}
+                      style={{
+                        padding: "8px 10px",
+                        borderRadius: 10,
+                        border: `1px solid ${
+                          isCurrent ? "var(--accent-bright)" : "var(--border-subtle)"
+                        }`,
+                        background: isCurrent ? "var(--accent-soft)" : "var(--bg-surface)",
+                        fontSize: 12,
+                      }}
+                    >
+                      <div style={{ fontWeight: 600 }}>{step.instruction}</div>
+                      <div style={{ color: "var(--text-muted)", marginTop: 2 }}>
+                        {formatDistance(step.distanceMeters, units)} ·{" "}
+                        {formatDuration(step.durationSeconds)}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            </section>
+          )}
+        </aside>
+      )}
 
       {/* Main 3D Geographic Viewport & Floating Playback Cockpit */}
       <section className="nd-viewport-wrap" aria-label="3D Simulation Cockpit">
         {/* Top Floating Telemetry HUD (Liquid Glass Layer) */}
         <div className="nd-hud-top">
-          <div className="nd-hud-pill glass-surface">
-            <MapPin size={16} color="var(--accent-bright)" aria-hidden="true" />
-            <div style={{ minWidth: 0 }}>
-              <div
-                style={{
-                  fontSize: 13,
-                  fontWeight: 650,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {activeManeuver?.instruction ||
-                  activeRoute?.name ||
-                  "Search two real places to start a virtual drive"}
-              </div>
-              <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
-                {snapshot.sample
-                  ? `${formatCoordinates(
-                      snapshot.sample.position.lat,
-                      snapshot.sample.position.lng
-                    )} · ${formatCompassHeading(snapshot.sample.headingDegrees)}`
-                  : "WGS84 Geographic Coordinates Ready"}
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+            <button
+              type="button"
+              className="nd-btn nd-btn-icon glass-surface"
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              aria-label={sidebarCollapsed ? "Show route planner" : "Collapse route planner"}
+              title={sidebarCollapsed ? "Show route planner" : "Expand 3D map"}
+            >
+              {sidebarCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+            </button>
+
+            <div className="nd-hud-pill glass-surface" style={{ minWidth: 0 }}>
+              <MapPin size={16} color="var(--accent-bright)" aria-hidden="true" style={{ flexShrink: 0 }} />
+              <div style={{ minWidth: 0 }}>
+                <div
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 650,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {activeManeuver?.instruction ||
+                    activeRoute?.name ||
+                    "Search two real places to start a virtual drive"}
+                </div>
+                <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                  {snapshot.sample
+                    ? `${formatCoordinates(
+                        snapshot.sample.position.lat,
+                        snapshot.sample.position.lng
+                      )} · ${formatCompassHeading(snapshot.sample.headingDegrees)}`
+                    : "WGS84 Geographic Coordinates Ready"}
+                </div>
               </div>
             </div>
           </div>
 
           {activeRoute && (
-            <div className="nd-hud-pill glass-surface" style={{ gap: 8 }}>
+            <div className="nd-hud-pill glass-surface nd-camera-bar" style={{ gap: 6 }}>
               <Camera size={15} color="var(--accent-bright)" aria-hidden="true" />
               {CAMERA_PRESETS.map((preset) => (
                 <button
                   key={preset.value}
                   type="button"
-                  onClick={() =>
-                    setSnapshot(controllerRef.current.setCameraPreset(preset.value))
-                  }
+                  onClick={() => handleCameraPreset(preset.value)}
                   style={{
-                    minHeight: 30,
+                    minHeight: 32,
                     padding: "0 10px",
                     borderRadius: 999,
                     border: "1px solid var(--border-subtle)",
@@ -865,6 +1022,7 @@ export function ExploreWorkspace() {
           cameraPreset={snapshot.cameraPreset}
           imageryMode={snapshot.imageryMode}
           isPlaying={snapshot.status === "playing"}
+          seekVersion={seekVersion}
         />
 
         {/* Floating Playback Control Dock (Liquid Glass Layer) */}
@@ -906,6 +1064,7 @@ export function ExploreWorkspace() {
               onChange={(e) => {
                 const nextProgress = Number(e.target.value) / 1000;
                 setSnapshot(controllerRef.current.seekProgress(nextProgress));
+                setSeekVersion((v) => v + 1);
               }}
             />
 
@@ -939,7 +1098,7 @@ export function ExploreWorkspace() {
                   className="nd-btn nd-btn-icon"
                   onClick={handleRestart}
                   aria-label="Restart route"
-                  title="Restart route"
+                  title="Restart route (R)"
                 >
                   <RotateCcw size={16} />
                 </button>

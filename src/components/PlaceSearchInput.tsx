@@ -27,13 +27,17 @@ export function PlaceSearchInput({
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = useState(-1);
   const containerRef = useRef<HTMLDivElement>(null);
   const skipNextFetchRef = useRef(false);
+
+  const listboxId = `${id}-listbox`;
 
   useEffect(() => {
     function handleOutsideClick(event: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setOpen(false);
+        setActiveIndex(-1);
       }
     }
     document.addEventListener("mousedown", handleOutsideClick);
@@ -51,6 +55,7 @@ export function PlaceSearchInput({
       setResults([]);
       setError(null);
       setLoading(false);
+      setActiveIndex(-1);
       return;
     }
 
@@ -66,14 +71,18 @@ export function PlaceSearchInput({
         if (!res.ok) {
           setError(data.error || "Place search failed.");
           setResults([]);
+          setActiveIndex(-1);
         } else {
-          setResults(data.results ?? []);
+          const next = data.results ?? [];
+          setResults(next);
+          setActiveIndex(next.length > 0 ? 0 : -1);
         }
         setOpen(true);
       } catch (err) {
         if ((err as Error).name !== "AbortError") {
           setError("Unable to search places right now.");
           setResults([]);
+          setActiveIndex(-1);
           setOpen(true);
         }
       } finally {
@@ -94,7 +103,38 @@ export function PlaceSearchInput({
     setOpen(false);
     setResults([]);
     setError(null);
+    setActiveIndex(-1);
   };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!open || results.length === 0) {
+      if (e.key === "Escape") {
+        setOpen(false);
+        setActiveIndex(-1);
+      }
+      return;
+    }
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % results.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev <= 0 ? results.length - 1 : prev - 1));
+    } else if (e.key === "Enter" && activeIndex >= 0 && activeIndex < results.length) {
+      e.preventDefault();
+      handleSelect(results[activeIndex]);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      setOpen(false);
+      setActiveIndex(-1);
+    }
+  };
+
+  const activeOptionId =
+    open && activeIndex >= 0 && activeIndex < results.length
+      ? `${id}-option-${activeIndex}`
+      : undefined;
 
   return (
     <div className="nd-search-wrap" ref={containerRef}>
@@ -128,6 +168,11 @@ export function PlaceSearchInput({
         <input
           id={id}
           type="text"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={open}
+          aria-controls={open ? listboxId : undefined}
+          aria-activedescendant={activeOptionId}
           className="nd-input"
           value={value}
           placeholder={placeholder}
@@ -135,6 +180,7 @@ export function PlaceSearchInput({
           onFocus={() => {
             if (results.length > 0 || error) setOpen(true);
           }}
+          onKeyDown={handleKeyDown}
           onChange={(e) => onValueChange(e.target.value)}
           style={{ paddingRight: 40 }}
         />
@@ -159,6 +205,7 @@ export function PlaceSearchInput({
                 onValueChange("");
                 setResults([]);
                 setOpen(false);
+                setActiveIndex(-1);
               }}
               aria-label={`Clear ${label}`}
               style={{
@@ -179,7 +226,12 @@ export function PlaceSearchInput({
       </div>
 
       {open && (
-        <div className="nd-search-dropdown" role="listbox" aria-label={`${label} suggestions`}>
+        <div
+          id={listboxId}
+          className="nd-search-dropdown"
+          role="listbox"
+          aria-label={`${label} suggestions`}
+        >
           {error ? (
             <div style={{ padding: 12, fontSize: 12, color: "#fecaca" }}>{error}</div>
           ) : results.length === 0 ? (
@@ -187,42 +239,47 @@ export function PlaceSearchInput({
               No real places matched &ldquo;{value.trim()}&rdquo;.
             </div>
           ) : (
-            results.map((place) => (
-              <button
-                key={place.id}
-                type="button"
-                role="option"
-                aria-selected={false}
-                className="nd-search-option"
-                onClick={() => handleSelect(place)}
-              >
-                <span
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                    fontSize: 13,
-                    fontWeight: 600,
-                    color: "var(--text-primary)",
-                  }}
+            results.map((place, index) => {
+              const isActive = index === activeIndex;
+              return (
+                <button
+                  key={place.id}
+                  id={`${id}-option-${index}`}
+                  type="button"
+                  role="option"
+                  aria-selected={isActive}
+                  className={`nd-search-option ${isActive ? "active" : ""}`}
+                  onMouseEnter={() => setActiveIndex(index)}
+                  onClick={() => handleSelect(place)}
                 >
-                  <MapPin size={13} color="var(--accent-bright)" aria-hidden="true" />
-                  {place.name}
-                </span>
-                <span
-                  style={{
-                    fontSize: 11,
-                    color: "var(--text-muted)",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                    maxWidth: "100%",
-                  }}
-                >
-                  {place.formattedAddress}
-                </span>
-              </button>
-            ))
+                  <span
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      fontSize: 13,
+                      fontWeight: 600,
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    <MapPin size={13} color="var(--accent-bright)" aria-hidden="true" />
+                    {place.name}
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 11,
+                      color: "var(--text-muted)",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                      maxWidth: "100%",
+                    }}
+                  >
+                    {place.formattedAddress}
+                  </span>
+                </button>
+              );
+            })
           )}
         </div>
       )}
