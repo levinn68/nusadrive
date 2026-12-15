@@ -2,9 +2,14 @@
 
 **Real World. Virtual Drive.**
 
-ROADSIM is a real-world route exploration and virtual driving simulator for the web. Users choose real places, view routes on a geographic 3D map, and play a camera simulation along mapped roads.
+ROADSIM is a real-world route exploration and virtual driving simulator for the web. The interface now follows an Apple-inspired iOS visual language: translucent Liquid Glass surfaces, SF system typography, rounded controls, layered materials, and compact navigation.
 
-> ROADSIM is a route preview and exploration product, not live navigation. 3D tiles and street-level imagery are captured datasets; coverage and capture dates vary. When street-level imagery is unavailable, ROADSIM must clearly fall back to a 3D geographic fly-through rather than invent street details.
+## Product direction
+- iOS-inspired Liquid Glass interface adapted for desktop and mobile web.
+- Dark map-first navigation cockpit.
+- Origin/destination planning, route options, maneuver list, and playback controls.
+- CesiumJS geographic 3D rendering planned.
+- Street-level captured imagery only where coverage exists.
 
 ## Planned stack
 - TypeScript, Next.js App Router, React
@@ -14,7 +19,7 @@ ROADSIM is a real-world route exploration and virtual driving simulator for the 
 - Node.js API and PostgreSQL/PostGIS when persistence is needed
 
 ## Repository status
-Initial scaffold and product specification. Live imagery, routing, and simulation integrations are not yet configured.
+The current interface is a visual demo. Live imagery, geocoding, routing, and simulation integrations are not yet configured.
 
 ## Getting started
 ```bash
